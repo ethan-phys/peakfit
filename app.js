@@ -1,0 +1,960 @@
+"use strict";
+
+const state = {
+  data: [],
+  fit: null,
+  activeTab: "summary",
+};
+
+const els = {
+  dataInput: document.getElementById("dataInput"),
+  fileInput: document.getElementById("fileInput"),
+  exampleBtn: document.getElementById("exampleBtn"),
+  fitBtn: document.getElementById("fitBtn"),
+  exportBtn: document.getElementById("exportBtn"),
+  rangeMin: document.getElementById("rangeMin"),
+  rangeMax: document.getElementById("rangeMax"),
+  useFullRangeBtn: document.getElementById("useFullRangeBtn"),
+  modelType: document.getElementById("modelType"),
+  baselineType: document.getElementById("baselineType"),
+  peakCount: document.getElementById("peakCount"),
+  peakConstraints: document.getElementById("peakConstraints"),
+  seedPeaksBtn: document.getElementById("seedPeaksBtn"),
+  spectrumCanvas: document.getElementById("spectrumCanvas"),
+  residualCanvas: document.getElementById("residualCanvas"),
+  statusText: document.getElementById("statusText"),
+  statsList: document.getElementById("statsList"),
+  peaksTable: document.getElementById("peaksTable"),
+  reportContent: document.getElementById("reportContent"),
+  tabs: document.querySelectorAll(".tab"),
+  downloadJsonBtn: document.getElementById("downloadJsonBtn"),
+  downloadCsvBtn: document.getElementById("downloadCsvBtn"),
+  downloadHtmlBtn: document.getElementById("downloadHtmlBtn"),
+};
+
+function generateExampleData() {
+  const rows = [];
+  for (let i = 0; i <= 360; i += 1) {
+    const x = 20 + (i / 360) * 80;
+    const baseline = 18 + 0.08 * (x - 60);
+    const y =
+      baseline +
+      145 * gaussian(x, 48.2, 2.6) +
+      88 * gaussian(x, 62.7, 4.1) +
+      44 * lorentzian(x, 78.5, 2.2) +
+      3.5 * Math.sin(x * 0.9) +
+      2.2 * Math.sin(x * 2.7);
+    rows.push(`${format(x, 5)}, ${format(y, 5)}`);
+  }
+  return rows.join("\n");
+}
+
+function gaussian(x, center, width) {
+  const sigma = Math.max(width, 1e-9);
+  const z = (x - center) / sigma;
+  return Math.exp(-0.5 * z * z);
+}
+
+function lorentzian(x, center, width) {
+  const gamma = Math.max(width, 1e-9);
+  const z = (x - center) / gamma;
+  return 1 / (1 + z * z);
+}
+
+function peakValue(x, peak, modelType) {
+  if (modelType === "lorentzian") return peak.amplitude * lorentzian(x, peak.center, peak.width);
+  if (modelType === "pseudoVoigt") {
+    return peak.amplitude * (0.5 * gaussian(x, peak.center, peak.width) + 0.5 * lorentzian(x, peak.center, peak.width));
+  }
+  return peak.amplitude * gaussian(x, peak.center, peak.width);
+}
+
+function parseData(text) {
+  const rows = [];
+  text
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .forEach((line) => {
+      const cleaned = line.replace(/,/g, " ");
+      const parts = cleaned.split(/\s+/).map(Number).filter(Number.isFinite);
+      if (parts.length >= 2) rows.push({ x: parts[0], y: parts[1] });
+    });
+  rows.sort((a, b) => a.x - b.x);
+  return rows;
+}
+
+function dataBounds(data) {
+  if (!data.length) return null;
+  return { min: data[0].x, max: data[data.length - 1].x };
+}
+
+function nearlyEqual(a, b) {
+  return Math.abs(a - b) <= Math.max(1, Math.abs(a), Math.abs(b)) * 1e-9;
+}
+
+function syncDataFromInput({ resetRange = false } = {}) {
+  const previousBounds = dataBounds(state.data);
+  const previousMin = Number(els.rangeMin.value);
+  const previousMax = Number(els.rangeMax.value);
+  state.data = parseData(els.dataInput.value);
+  const nextBounds = dataBounds(state.data);
+  if (!nextBounds) {
+    if (resetRange) {
+      els.rangeMin.value = "";
+      els.rangeMax.value = "";
+    }
+    return;
+  }
+
+  const hasRange = Number.isFinite(previousMin) && Number.isFinite(previousMax) && previousMin < previousMax;
+  const wasFullRange =
+    previousBounds && hasRange && nearlyEqual(previousMin, previousBounds.min) && nearlyEqual(previousMax, previousBounds.max);
+  const rangeMissesData = hasRange && (previousMax < nextBounds.min || previousMin > nextBounds.max);
+  const shouldResetRange = resetRange === true || !hasRange || (resetRange === "auto" && (wasFullRange || rangeMissesData));
+
+  if (shouldResetRange) {
+    els.rangeMin.value = format(nextBounds.min, 6);
+    els.rangeMax.value = format(nextBounds.max, 6);
+  }
+}
+
+function getFitRangeData() {
+  syncDataFromInput();
+  const min = Number(els.rangeMin.value);
+  const max = Number(els.rangeMax.value);
+  if (!Number.isFinite(min) || !Number.isFinite(max) || min >= max) {
+    throw new Error("Choose a valid fit range.");
+  }
+  const selected = state.data.filter((p) => p.x >= min && p.x <= max);
+  if (selected.length < 8) throw new Error("Fit range needs at least 8 data points.");
+  return selected;
+}
+
+function buildConstraintRows() {
+  const count = clamp(Math.round(Number(els.peakCount.value) || 1), 1, 6);
+  els.peakCount.value = String(count);
+  const seeds = estimateInitialPeaks(getSelectedOrAllData(), count);
+  const existing = readConstraints();
+  els.peakConstraints.innerHTML = "";
+  for (let i = 0; i < count; i += 1) {
+    const saved = existing[i] || {};
+    const center = Number.isFinite(saved.center) ? saved.center : seeds[i]?.center;
+    const fixed = Boolean(saved.fixed);
+    const row = document.createElement("div");
+    row.className = "constraint-row";
+    row.innerHTML = `
+      <div class="peak-index">P${i + 1}</div>
+      <label>Center guess<input type="number" step="any" class="center-input" value="${format(center || 0, 6)}"></label>
+      <label class="check-label"><input type="checkbox" class="fixed-input" ${fixed ? "checked" : ""}> Fixed</label>
+    `;
+    els.peakConstraints.appendChild(row);
+  }
+}
+
+function readConstraints() {
+  return [...els.peakConstraints.querySelectorAll(".constraint-row")].map((row) => ({
+    center: Number(row.querySelector(".center-input").value),
+    fixed: row.querySelector(".fixed-input").checked,
+  }));
+}
+
+function getSelectedOrAllData() {
+  syncDataFromInput();
+  const min = Number(els.rangeMin.value);
+  const max = Number(els.rangeMax.value);
+  if (Number.isFinite(min) && Number.isFinite(max) && min < max) {
+    const selected = state.data.filter((p) => p.x >= min && p.x <= max);
+    if (selected.length) return selected;
+  }
+  return state.data;
+}
+
+function estimateInitialPeaks(data, count) {
+  if (!data.length) return [];
+  const yMin = Math.min(...data.map((p) => p.y));
+  const yMax = Math.max(...data.map((p) => p.y));
+  const span = data[data.length - 1].x - data[0].x || 1;
+  const candidates = [];
+  for (let i = 1; i < data.length - 1; i += 1) {
+    if (data[i].y >= data[i - 1].y && data[i].y >= data[i + 1].y) candidates.push(data[i]);
+  }
+  candidates.sort((a, b) => b.y - a.y);
+  const minGap = span / (count * 3 + 1);
+  const peaks = [];
+  for (const candidate of candidates) {
+    if (peaks.every((p) => Math.abs(p.center - candidate.x) > minGap)) {
+      peaks.push({
+        center: candidate.x,
+        amplitude: Math.max(candidate.y - yMin, (yMax - yMin) / 4),
+        width: span / (count * 8 + 4),
+      });
+    }
+    if (peaks.length === count) break;
+  }
+  while (peaks.length < count) {
+    const fraction = (peaks.length + 1) / (count + 1);
+    peaks.push({
+      center: data[0].x + span * fraction,
+      amplitude: Math.max((yMax - yMin) / 2, 1),
+      width: span / (count * 8 + 4),
+    });
+  }
+  peaks.sort((a, b) => a.center - b.center);
+  return peaks;
+}
+
+function initialFitModel(data) {
+  const count = clamp(Math.round(Number(els.peakCount.value) || 1), 1, 6);
+  const constraints = readConstraints();
+  const seeds = estimateInitialPeaks(data, count);
+  const xSpan = data[data.length - 1].x - data[0].x || 1;
+  const yValues = data.map((p) => p.y);
+  const yMin = Math.min(...yValues);
+  const yMax = Math.max(...yValues);
+  return {
+    modelType: els.modelType.value,
+    baselineType: els.baselineType.value,
+    peaks: seeds.map((seed, i) => ({
+      amplitude: Math.max(seed.amplitude, 1e-6),
+      center: Number.isFinite(constraints[i]?.center) ? constraints[i].center : seed.center,
+      width: Math.max(seed.width, xSpan / 200, 1e-6),
+      fixedCenter: Boolean(constraints[i]?.fixed),
+    })),
+    baseline: {
+      c0: els.baselineType.value === "none" ? 0 : yMin,
+      c1: els.baselineType.value === "linear" ? (yValues[yValues.length - 1] - yValues[0]) / xSpan : 0,
+      x0: data[0].x,
+    },
+    yMin,
+    yMax,
+    xSpan,
+  };
+}
+
+function modelY(x, model) {
+  let y = 0;
+  if (model.baselineType === "constant") y += model.baseline.c0;
+  if (model.baselineType === "linear") y += model.baseline.c0 + model.baseline.c1 * (x - model.baseline.x0);
+  for (const peak of model.peaks) y += peakValue(x, peak, model.modelType);
+  return y;
+}
+
+function componentY(x, peak, model) {
+  return peakValue(x, peak, model.modelType);
+}
+
+function flattenModel(model) {
+  const vector = [];
+  const meta = [];
+  if (model.baselineType !== "none") {
+    vector.push(model.baseline.c0);
+    meta.push({ type: "baseline", key: "c0" });
+  }
+  if (model.baselineType === "linear") {
+    vector.push(model.baseline.c1);
+    meta.push({ type: "baseline", key: "c1" });
+  }
+  model.peaks.forEach((peak, index) => {
+    vector.push(peak.amplitude);
+    meta.push({ type: "peak", index, key: "amplitude" });
+    if (!peak.fixedCenter) {
+      vector.push(peak.center);
+      meta.push({ type: "peak", index, key: "center" });
+    }
+    vector.push(peak.width);
+    meta.push({ type: "peak", index, key: "width" });
+  });
+  return { vector, meta };
+}
+
+function applyVector(model, vector, meta) {
+  const next = structuredClone(model);
+  meta.forEach((item, i) => {
+    const value = vector[i];
+    if (item.type === "baseline") {
+      next.baseline[item.key] = value;
+      return;
+    }
+    if (item.key === "amplitude") next.peaks[item.index].amplitude = Math.max(value, 0);
+    if (item.key === "center") next.peaks[item.index].center = value;
+    if (item.key === "width") next.peaks[item.index].width = Math.max(value, next.xSpan / 10000, 1e-9);
+  });
+  next.peaks.sort((a, b) => a.center - b.center);
+  return next;
+}
+
+function sse(data, model) {
+  let sum = 0;
+  for (const point of data) {
+    const r = point.y - modelY(point.x, model);
+    sum += r * r;
+  }
+  return sum;
+}
+
+function fitModel(data) {
+  const initial = initialFitModel(data);
+  const { vector, meta } = flattenModel(initial);
+  let current = vector.slice();
+  let currentModel = applyVector(initial, current, meta);
+  let best = sse(data, currentModel);
+  let steps = meta.map((item) => {
+    if (item.key === "center") return initial.xSpan / 18;
+    if (item.key === "width") return initial.xSpan / 20;
+    if (item.key === "c1") return Math.max((initial.yMax - initial.yMin) / initial.xSpan / 3, 0.01);
+    return Math.max((initial.yMax - initial.yMin) / 3, 1);
+  });
+
+  for (let iter = 0; iter < 180; iter += 1) {
+    let improved = false;
+    for (let i = 0; i < current.length; i += 1) {
+      const candidates = [current[i] + steps[i], current[i] - steps[i]];
+      let localBestValue = current[i];
+      let localBestScore = best;
+      for (const candidate of candidates) {
+        const test = current.slice();
+        test[i] = candidate;
+        const testModel = applyVector(initial, test, meta);
+        const score = sse(data, testModel);
+        if (score < localBestScore) {
+          localBestScore = score;
+          localBestValue = candidate;
+        }
+      }
+      if (localBestScore < best) {
+        current[i] = localBestValue;
+        best = localBestScore;
+        improved = true;
+      }
+    }
+    if (!improved) steps = steps.map((step) => step * 0.62);
+    if (Math.max(...steps.map(Math.abs)) < 1e-8) break;
+  }
+
+  currentModel = applyVector(initial, current, meta);
+  return buildFitResult(data, currentModel);
+}
+
+function buildFitResult(data, model) {
+  const fitted = data.map((p) => {
+    const yFit = modelY(p.x, model);
+    return {
+      x: p.x,
+      y: p.y,
+      yFit,
+      residual: p.y - yFit,
+      components: model.peaks.map((peak) => componentY(p.x, peak, model)),
+    };
+  });
+  const residuals = fitted.map((p) => p.residual);
+  const yMean = mean(data.map((p) => p.y));
+  const ssRes = residuals.reduce((sum, r) => sum + r * r, 0);
+  const ssTot = data.reduce((sum, p) => sum + Math.pow(p.y - yMean, 2), 0);
+  const paramCount = flattenModel(model).vector.length;
+  const dof = Math.max(data.length - paramCount, 1);
+  const rmse = Math.sqrt(ssRes / data.length);
+  const reducedChi2 = ssRes / dof;
+  const r2 = ssTot > 0 ? 1 - ssRes / ssTot : 1;
+  const maxAbsResidual = Math.max(...residuals.map(Math.abs));
+  return {
+    model,
+    fitted,
+    stats: {
+      points: data.length,
+      parameters: paramCount,
+      dof,
+      sse: ssRes,
+      rmse,
+      reducedChi2,
+      r2,
+      maxAbsResidual,
+    },
+    range: {
+      min: data[0].x,
+      max: data[data.length - 1].x,
+    },
+  };
+}
+
+function drawAll() {
+  drawSpectrum();
+  drawResiduals();
+  renderResults();
+}
+
+function drawSpectrum() {
+  const canvas = els.spectrumCanvas;
+  const ctx = canvas.getContext("2d");
+  const data = state.data;
+  clearCanvas(ctx, canvas);
+  if (!data.length) {
+    drawEmpty(ctx, canvas, "Paste or import spectrum data to begin");
+    return;
+  }
+  const fit = state.fit;
+  const xMin = data[0].x;
+  const xMax = data[data.length - 1].x;
+  const yValues = data.map((p) => p.y);
+  if (fit) fit.fitted.forEach((p) => yValues.push(p.yFit, ...p.components));
+  const bounds = padBounds(xMin, xMax, Math.min(...yValues), Math.max(...yValues));
+  const plot = makePlot(canvas, bounds);
+  drawGrid(ctx, plot, bounds);
+  drawRange(ctx, plot, bounds);
+  drawPolyline(ctx, plot, data, "#26343b", 1.35, (p) => p.y);
+  if (fit) {
+    const colors = ["#d8911d", "#c64b48", "#7c67c7", "#277a50", "#a16c42", "#5e7d8b"];
+    fit.model.peaks.forEach((_, index) => {
+      drawPolyline(ctx, plot, fit.fitted, colors[index % colors.length], 1.05, (p) => baselineAt(p.x, fit.model) + p.components[index]);
+    });
+    drawPolyline(ctx, plot, fit.fitted, "#118a8a", 2.4, (p) => p.yFit);
+  }
+  drawAxesLabels(ctx, plot, "x", "intensity");
+}
+
+function drawResiduals() {
+  const canvas = els.residualCanvas;
+  const ctx = canvas.getContext("2d");
+  clearCanvas(ctx, canvas);
+  if (!state.fit) {
+    drawEmpty(ctx, canvas, "Residuals appear after fitting");
+    return;
+  }
+  const values = state.fit.fitted.map((p) => p.residual);
+  const maxAbs = Math.max(...values.map(Math.abs), 1);
+  const bounds = {
+    xMin: state.fit.range.min,
+    xMax: state.fit.range.max,
+    yMin: -maxAbs * 1.2,
+    yMax: maxAbs * 1.2,
+  };
+  const plot = makePlot(canvas, bounds, { top: 14, right: 18, bottom: 28, left: 52 });
+  drawGrid(ctx, plot, bounds);
+  drawZero(ctx, plot, bounds);
+  drawPolyline(ctx, plot, state.fit.fitted, "#c64b48", 1.25, (p) => p.residual);
+  drawAxesLabels(ctx, plot, "x", "residual");
+}
+
+function clearCanvas(ctx, canvas) {
+  const ratio = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = Math.max(Math.floor(rect.width * ratio), 1);
+  canvas.height = Math.max(Math.floor(rect.height * ratio), 1);
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, rect.width, rect.height);
+}
+
+function makePlot(canvas, bounds, margin = { top: 20, right: 20, bottom: 38, left: 56 }) {
+  const rect = canvas.getBoundingClientRect();
+  const width = rect.width;
+  const height = rect.height;
+  return {
+    left: margin.left,
+    top: margin.top,
+    right: width - margin.right,
+    bottom: height - margin.bottom,
+    width: width - margin.left - margin.right,
+    height: height - margin.top - margin.bottom,
+    x: (value) => margin.left + ((value - bounds.xMin) / (bounds.xMax - bounds.xMin || 1)) * (width - margin.left - margin.right),
+    y: (value) => height - margin.bottom - ((value - bounds.yMin) / (bounds.yMax - bounds.yMin || 1)) * (height - margin.top - margin.bottom),
+  };
+}
+
+function drawGrid(ctx, plot, bounds) {
+  ctx.save();
+  ctx.strokeStyle = "#e7ecef";
+  ctx.lineWidth = 1;
+  ctx.fillStyle = "#6f7e86";
+  ctx.font = "11px Inter, system-ui, sans-serif";
+  for (let i = 0; i <= 5; i += 1) {
+    const xVal = bounds.xMin + ((bounds.xMax - bounds.xMin) * i) / 5;
+    const x = plot.x(xVal);
+    ctx.beginPath();
+    ctx.moveTo(x, plot.top);
+    ctx.lineTo(x, plot.bottom);
+    ctx.stroke();
+    ctx.fillText(format(xVal, 3), x - 14, plot.bottom + 18);
+  }
+  for (let i = 0; i <= 4; i += 1) {
+    const yVal = bounds.yMin + ((bounds.yMax - bounds.yMin) * i) / 4;
+    const y = plot.y(yVal);
+    ctx.beginPath();
+    ctx.moveTo(plot.left, y);
+    ctx.lineTo(plot.right, y);
+    ctx.stroke();
+    ctx.fillText(format(yVal, 3), 8, y + 4);
+  }
+  ctx.strokeStyle = "#b9c5ca";
+  ctx.strokeRect(plot.left, plot.top, plot.width, plot.height);
+  ctx.restore();
+}
+
+function drawRange(ctx, plot, bounds) {
+  const min = Number(els.rangeMin.value);
+  const max = Number(els.rangeMax.value);
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return;
+  ctx.save();
+  ctx.fillStyle = "rgba(17, 138, 138, 0.10)";
+  const x0 = clamp(plot.x(Math.max(min, bounds.xMin)), plot.left, plot.right);
+  const x1 = clamp(plot.x(Math.min(max, bounds.xMax)), plot.left, plot.right);
+  ctx.fillRect(x0, plot.top, Math.max(x1 - x0, 0), plot.height);
+  ctx.restore();
+}
+
+function drawPolyline(ctx, plot, rows, color, width, yAccessor) {
+  if (rows.length < 2) return;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = width;
+  ctx.beginPath();
+  rows.forEach((point, index) => {
+    const x = plot.x(point.x);
+    const y = plot.y(yAccessor(point));
+    if (index === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawZero(ctx, plot, bounds) {
+  ctx.save();
+  ctx.strokeStyle = "#8c9aa1";
+  ctx.setLineDash([4, 4]);
+  ctx.beginPath();
+  ctx.moveTo(plot.left, plot.y(0));
+  ctx.lineTo(plot.right, plot.y(0));
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawAxesLabels(ctx, plot, xLabel, yLabel) {
+  ctx.save();
+  ctx.fillStyle = "#53626a";
+  ctx.font = "12px Inter, system-ui, sans-serif";
+  ctx.fillText(xLabel, plot.right - 10, plot.bottom + 32);
+  ctx.translate(16, plot.top + 58);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillText(yLabel, 0, 0);
+  ctx.restore();
+}
+
+function drawEmpty(ctx, canvas, label) {
+  const rect = canvas.getBoundingClientRect();
+  ctx.save();
+  ctx.fillStyle = "#6b7981";
+  ctx.font = "14px Inter, system-ui, sans-serif";
+  ctx.textAlign = "center";
+  ctx.fillText(label, rect.width / 2, rect.height / 2);
+  ctx.restore();
+}
+
+function baselineAt(x, model) {
+  if (model.baselineType === "constant") return model.baseline.c0;
+  if (model.baselineType === "linear") return model.baseline.c0 + model.baseline.c1 * (x - model.baseline.x0);
+  return 0;
+}
+
+function renderResults() {
+  if (!state.fit) {
+    els.statsList.innerHTML = `<dt>Status</dt><dd>Not fitted</dd>`;
+    els.peaksTable.innerHTML = `<tr><td colspan="5">No fit yet</td></tr>`;
+    renderReport();
+    return;
+  }
+  const stats = state.fit.stats;
+  els.statsList.innerHTML = `
+    <dt>Points</dt><dd>${stats.points}</dd>
+    <dt>Parameters</dt><dd>${stats.parameters}</dd>
+    <dt>Degrees of freedom</dt><dd>${stats.dof}</dd>
+    <dt>R²</dt><dd>${format(stats.r2, 6)}</dd>
+    <dt>RMSE</dt><dd>${format(stats.rmse, 6)}</dd>
+    <dt>Reduced χ²</dt><dd>${format(stats.reducedChi2, 6)}</dd>
+    <dt>Max |residual|</dt><dd>${format(stats.maxAbsResidual, 6)}</dd>
+  `;
+  els.peaksTable.innerHTML = state.fit.model.peaks
+    .map((peak, index) => {
+      const area = peakArea(peak, state.fit.model.modelType);
+      return `
+        <tr>
+          <td>P${index + 1}${peak.fixedCenter ? '<span class="fixed-badge">fixed</span>' : ""}</td>
+          <td>${format(peak.center, 4)}</td>
+          <td>${format(peak.width, 4)}</td>
+          <td>${format(peak.amplitude, 4)}</td>
+          <td>${format(area, 4)}</td>
+        </tr>
+      `;
+    })
+    .join("");
+  renderReport();
+}
+
+function peakArea(peak, modelType) {
+  if (modelType === "lorentzian") return Math.PI * peak.amplitude * peak.width;
+  if (modelType === "pseudoVoigt") {
+    return 0.5 * peak.amplitude * peak.width * Math.sqrt(2 * Math.PI) + 0.5 * Math.PI * peak.amplitude * peak.width;
+  }
+  return peak.amplitude * peak.width * Math.sqrt(2 * Math.PI);
+}
+
+function renderReport() {
+  if (!state.fit) {
+    els.reportContent.innerHTML = "Fit results and fitted data will appear here.";
+    return;
+  }
+  if (state.activeTab === "summary") {
+    const s = state.fit.stats;
+    els.reportContent.innerHTML = `
+      <strong>Model:</strong> ${labelFor(els.modelType.value)} with ${state.fit.model.peaks.length} peak(s), ${labelFor(els.baselineType.value)} baseline<br>
+      <strong>Equation:</strong> ${escapeHtml(modelFormula(state.fit.model))}<br>
+      <strong>Range:</strong> ${format(state.fit.range.min, 6)} to ${format(state.fit.range.max, 6)}<br>
+      <strong>Fit statistics:</strong> R² ${format(s.r2, 6)}, RMSE ${format(s.rmse, 6)}, reduced χ² ${format(s.reducedChi2, 6)}, SSE ${format(s.sse, 6)}<br>
+      <strong>Report contents:</strong> statistics, best-fit peak values, and fitted x/y data with residuals and components.
+    `;
+    return;
+  }
+  if (state.activeTab === "params") {
+    els.reportContent.innerHTML = `<pre>${parameterText(state.fit)}</pre>`;
+    return;
+  }
+  els.reportContent.innerHTML = `<pre>${fittedCsv(state.fit).split("\n").slice(0, 30).join("\n")}\n...</pre>`;
+}
+
+function parameterText(fit) {
+  const lines = ["parameter,value"];
+  bestFitParameters(fit).forEach((param) => {
+    lines.push([param.name, format(param.value, 10)].join(","));
+  });
+  lines.push("");
+  lines.push("peak,center,width,amplitude,area,fixed_center");
+  fit.model.peaks.forEach((peak, i) => {
+    lines.push(
+      [
+        `P${i + 1}`,
+        format(peak.center, 8),
+        format(peak.width, 8),
+        format(peak.amplitude, 8),
+        format(peakArea(peak, fit.model.modelType), 8),
+        peak.fixedCenter ? "true" : "false",
+      ].join(","),
+    );
+  });
+  return lines.join("\n");
+}
+
+function modelFormula(model) {
+  const baseline =
+    model.baselineType === "none" ? "0" : model.baselineType === "constant" ? "c0" : "c0 + c1 * (x - x0)";
+  const shape =
+    model.modelType === "lorentzian"
+      ? "A_i / (1 + ((x - center_i) / width_i)^2)"
+      : model.modelType === "pseudoVoigt"
+        ? "A_i * (0.5 * exp(-0.5 * ((x - center_i) / width_i)^2) + 0.5 / (1 + ((x - center_i) / width_i)^2))"
+        : "A_i * exp(-0.5 * ((x - center_i) / width_i)^2)";
+  return `y(x) = ${baseline} + sum_i(${shape})`;
+}
+
+function bestFitParameters(fit) {
+  const params = [];
+  if (fit.model.baselineType !== "none") {
+    params.push({ name: "baseline.c0", value: fit.model.baseline.c0 });
+  }
+  if (fit.model.baselineType === "linear") {
+    params.push({ name: "baseline.c1", value: fit.model.baseline.c1 });
+    params.push({ name: "baseline.x0", value: fit.model.baseline.x0 });
+  }
+  fit.model.peaks.forEach((peak, index) => {
+    const prefix = `P${index + 1}`;
+    params.push({ name: `${prefix}.center`, value: peak.center });
+    params.push({ name: `${prefix}.width`, value: peak.width });
+    params.push({ name: `${prefix}.amplitude`, value: peak.amplitude });
+    params.push({ name: `${prefix}.area`, value: peakArea(peak, fit.model.modelType) });
+  });
+  return params;
+}
+
+function fittedCsv(fit) {
+  const headers = ["x", "y_observed", "y_fit", "residual"];
+  fit.model.peaks.forEach((_, i) => headers.push(`component_P${i + 1}`));
+  const lines = [csvRow(headers)];
+  fit.fitted.forEach((row) => {
+    lines.push(
+      csvRow([
+        format(row.x, 10),
+        format(row.y, 10),
+        format(row.yFit, 10),
+        format(row.residual, 10),
+        ...row.components.map((value) => format(value, 10)),
+      ]),
+    );
+  });
+  return lines.join("\n");
+}
+
+function reportCsv(fit) {
+  const rows = [
+    csvRow(["section", "field", "value"]),
+    csvRow(["fitting_model", "peak_shape", fit.model.modelType]),
+    csvRow(["fitting_model", "baseline", fit.model.baselineType]),
+    csvRow(["fitting_model", "formula", modelFormula(fit.model)]),
+    csvRow(["fitting_model", "range_min", format(fit.range.min, 10)]),
+    csvRow(["fitting_model", "range_max", format(fit.range.max, 10)]),
+    "",
+    csvRow(["section", "field", "value"]),
+  ];
+
+  Object.entries(fit.stats).forEach(([key, value]) => {
+    rows.push(csvRow(["statistics", key, format(value, 10)]));
+  });
+
+  rows.push("", csvRow(["parameter", "value"]));
+  bestFitParameters(fit).forEach((param) => {
+    rows.push(csvRow([param.name, format(param.value, 10)]));
+  });
+
+  rows.push("", csvRow(["peak", "center", "width", "amplitude", "area", "fixed_center"]));
+  fit.model.peaks.forEach((peak, index) => {
+    rows.push(
+      csvRow([
+        `P${index + 1}`,
+        format(peak.center, 10),
+        format(peak.width, 10),
+        format(peak.amplitude, 10),
+        format(peakArea(peak, fit.model.modelType), 10),
+        peak.fixedCenter ? "true" : "false",
+      ]),
+    );
+  });
+
+  rows.push("", "fitted_data", fittedCsv(fit));
+  return rows.join("\n");
+}
+
+function csvRow(values) {
+  return values.map(csvCell).join(",");
+}
+
+function csvCell(value) {
+  const text = String(value ?? "");
+  if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
+  return text;
+}
+
+function requireFit() {
+  if (!state.fit) throw new Error("Run a fit before exporting.");
+  return state.fit;
+}
+
+function exportPayload(fit = requireFit()) {
+  return {
+    createdAt: new Date().toISOString(),
+    model: {
+      shape: fit.model.modelType,
+      baseline: fit.model.baselineType,
+      formula: modelFormula(fit.model),
+      range: fit.range,
+      baselineParameters: {
+        c0: fit.model.baseline.c0,
+        c1: fit.model.baseline.c1,
+        x0: fit.model.baseline.x0,
+      },
+    },
+    statistics: fit.stats,
+    bestFitParameters: bestFitParameters(fit),
+    peaks: fit.model.peaks.map((peak, index) => ({
+      id: `P${index + 1}`,
+      center: peak.center,
+      width: peak.width,
+      amplitude: peak.amplitude,
+      area: peakArea(peak, fit.model.modelType),
+      fixedCenter: peak.fixedCenter,
+    })),
+    fittedData: fit.fitted,
+  };
+}
+
+function htmlReport(fit) {
+  const payload = exportPayload(fit);
+  const parameterRows = payload.bestFitParameters
+    .map((param) => `<tr><td>${escapeHtml(param.name)}</td><td>${format(param.value, 10)}</td></tr>`)
+    .join("");
+  const peakRows = payload.peaks
+    .map(
+      (peak) =>
+        `<tr><td>${peak.id}</td><td>${format(peak.center, 8)}</td><td>${format(peak.width, 8)}</td><td>${format(peak.amplitude, 8)}</td><td>${format(peak.area, 8)}</td><td>${peak.fixedCenter}</td></tr>`,
+    )
+    .join("");
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>PeakFit Report</title>
+<style>body{font-family:Arial,sans-serif;margin:32px;color:#1e2a31}table{border-collapse:collapse;width:100%;margin:16px 0}td,th{border:1px solid #ccd6da;padding:7px;text-align:right}td:first-child,th:first-child{text-align:left}code{background:#eef3f4;padding:2px 5px}</style></head>
+<body>
+<h1>PeakFit Report</h1>
+<p><strong>Created:</strong> ${payload.createdAt}</p>
+<h2>Fitting Model</h2>
+<p><strong>Peak shape:</strong> ${payload.model.shape}, <strong>Baseline:</strong> ${payload.model.baseline}, <strong>Range:</strong> ${format(fit.range.min, 8)} to ${format(fit.range.max, 8)}</p>
+<p><strong>Equation:</strong> <code>${escapeHtml(payload.model.formula)}</code></p>
+<h2>Statistics</h2>
+<p>Points: ${payload.statistics.points}, Parameters: ${payload.statistics.parameters}, DOF: ${payload.statistics.dof}, R²: ${format(payload.statistics.r2, 8)}, RMSE: ${format(payload.statistics.rmse, 8)}, Reduced χ²: ${format(payload.statistics.reducedChi2, 8)}, SSE: ${format(payload.statistics.sse, 8)}</p>
+<h2>Best-Fit Parameters</h2>
+<table><thead><tr><th>Parameter</th><th>Value</th></tr></thead><tbody>${parameterRows}</tbody></table>
+<h2>Best-Fit Peaks</h2>
+<table><thead><tr><th>Peak</th><th>Center</th><th>Width</th><th>Amplitude</th><th>Area</th><th>Fixed Center</th></tr></thead><tbody>${peakRows}</tbody></table>
+<h2>Fitted Data</h2>
+<p>The full fitted data is included in JSON and CSV exports. First rows:</p>
+<pre>${escapeHtml(fittedCsv(fit).split("\n").slice(0, 20).join("\n"))}</pre>
+</body></html>`;
+}
+
+function download(filename, content, type) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+function handleFit() {
+  try {
+    const data = getFitRangeData();
+    els.statusText.textContent = "Fitting spectrum...";
+    window.setTimeout(() => {
+      try {
+        state.fit = fitModel(data);
+        els.statusText.textContent = `Fit complete: ${data.length} points, R² ${format(state.fit.stats.r2, 5)}.`;
+        drawAll();
+      } catch (error) {
+        els.statusText.textContent = error.message;
+      }
+    }, 20);
+  } catch (error) {
+    els.statusText.textContent = error.message;
+    drawAll();
+  }
+}
+
+function useFullRange() {
+  syncDataFromInput();
+  if (!state.data.length) return;
+  els.rangeMin.value = format(state.data[0].x, 6);
+  els.rangeMax.value = format(state.data[state.data.length - 1].x, 6);
+  state.fit = null;
+  buildConstraintRows();
+  drawAll();
+}
+
+function loadExample() {
+  els.dataInput.value = generateExampleData();
+  state.fit = null;
+  els.rangeMin.value = "";
+  els.rangeMax.value = "";
+  useFullRange();
+  els.peakCount.value = "3";
+  buildConstraintRows();
+  drawAll();
+  els.statusText.textContent = "Example data loaded. Adjust the model or fit the spectrum.";
+}
+
+function labelFor(value) {
+  return value
+    .replace(/([A-Z])/g, " $1")
+    .replace(/^./, (c) => c.toUpperCase());
+}
+
+function format(value, digits = 4) {
+  if (!Number.isFinite(value)) return "";
+  if (Math.abs(value) >= 10000 || (Math.abs(value) > 0 && Math.abs(value) < 0.001)) return value.toExponential(Math.min(digits, 6));
+  return Number(value.toFixed(digits)).toString();
+}
+
+function mean(values) {
+  return values.reduce((sum, value) => sum + value, 0) / values.length;
+}
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
+}
+
+function padBounds(xMin, xMax, yMin, yMax) {
+  const yPad = (yMax - yMin || 1) * 0.08;
+  return { xMin, xMax, yMin: yMin - yPad, yMax: yMax + yPad };
+}
+
+function escapeHtml(value) {
+  return value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#039;" })[char]);
+}
+
+els.exampleBtn.addEventListener("click", loadExample);
+els.fitBtn.addEventListener("click", handleFit);
+els.exportBtn.addEventListener("click", () => els.downloadHtmlBtn.click());
+els.useFullRangeBtn.addEventListener("click", useFullRange);
+els.peakCount.addEventListener("change", buildConstraintRows);
+els.seedPeaksBtn.addEventListener("click", buildConstraintRows);
+els.dataInput.addEventListener("input", () => {
+  state.fit = null;
+  syncDataFromInput({ resetRange: "auto" });
+  buildConstraintRows();
+  drawAll();
+});
+els.rangeMin.addEventListener("change", () => {
+  state.fit = null;
+  buildConstraintRows();
+  drawAll();
+});
+els.rangeMax.addEventListener("change", () => {
+  state.fit = null;
+  buildConstraintRows();
+  drawAll();
+});
+els.modelType.addEventListener("change", () => {
+  state.fit = null;
+  drawAll();
+});
+els.baselineType.addEventListener("change", () => {
+  state.fit = null;
+  drawAll();
+});
+els.fileInput.addEventListener("change", async (event) => {
+  const file = event.target.files[0];
+  if (!file) return;
+  els.dataInput.value = await file.text();
+  state.fit = null;
+  els.rangeMin.value = "";
+  els.rangeMax.value = "";
+  useFullRange();
+  buildConstraintRows();
+  els.statusText.textContent = `${file.name} imported.`;
+});
+els.tabs.forEach((tab) => {
+  tab.addEventListener("click", () => {
+    els.tabs.forEach((item) => item.classList.remove("active"));
+    tab.classList.add("active");
+    state.activeTab = tab.dataset.tab;
+    renderReport();
+  });
+});
+els.downloadJsonBtn.addEventListener("click", () => {
+  try {
+    download("peakfit-report.json", JSON.stringify(exportPayload(), null, 2), "application/json");
+  } catch (error) {
+    els.statusText.textContent = error.message;
+  }
+});
+els.downloadCsvBtn.addEventListener("click", () => {
+  try {
+    download("peakfit-report.csv", reportCsv(requireFit()), "text/csv");
+  } catch (error) {
+    els.statusText.textContent = error.message;
+  }
+});
+els.downloadHtmlBtn.addEventListener("click", () => {
+  try {
+    download("peakfit-report.html", htmlReport(requireFit()), "text/html");
+  } catch (error) {
+    els.statusText.textContent = error.message;
+  }
+});
+window.addEventListener("resize", drawAll);
+
+loadExample();
