@@ -28,4 +28,4 @@ Then visit `http://127.0.0.1:5173/`.
 
 ## Report Contents
 
-Exports include each dataset name, fitting model, fit statistics, best-fit peak centers, widths, amplitudes, areas, fixed-center flags, and fitted data with residuals and component values.
+Exports include each dataset name, fitting model, fit statistics, best-fit peak centers, widths, amplitudes, areas, fractional areas, fixed-center flags, and fitted data with residuals and component values.

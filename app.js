@@ -646,7 +646,7 @@ function renderResults() {
   const dataset = activeDataset();
   if (!state.fit) {
     els.statsList.innerHTML = `<dt>Status</dt><dd>Not fitted</dd>`;
-    els.peaksTable.innerHTML = `<tr><td colspan="5">No fit yet</td></tr>`;
+    els.peaksTable.innerHTML = `<tr><td colspan="6">No fit yet</td></tr>`;
     renderReport();
     return;
   }
@@ -665,6 +665,7 @@ function renderResults() {
   els.peaksTable.innerHTML = state.fit.model.peaks
     .map((peak, index) => {
       const area = peakArea(peak, state.fit.model.modelType);
+      const fractionalArea = peakFractionalArea(peak, state.fit);
       return `
         <tr>
           <td>P${index + 1}${peak.fixedCenter ? '<span class="fixed-badge">fixed</span>' : ""}</td>
@@ -672,6 +673,7 @@ function renderResults() {
           <td>${format(peak.width, 4)}</td>
           <td>${format(peak.amplitude, 4)}</td>
           <td>${format(area, 4)}</td>
+          <td>${format(fractionalArea, 6)}</td>
         </tr>
       `;
     })
@@ -685,6 +687,16 @@ function peakArea(peak, modelType) {
     return 0.5 * peak.amplitude * peak.width * Math.sqrt(2 * Math.PI) + 0.5 * Math.PI * peak.amplitude * peak.width;
   }
   return peak.amplitude * peak.width * Math.sqrt(2 * Math.PI);
+}
+
+function totalPeakArea(fit) {
+  return fit.model.peaks.reduce((sum, peak) => sum + peakArea(peak, fit.model.modelType), 0);
+}
+
+function peakFractionalArea(peak, fit) {
+  const totalArea = totalPeakArea(fit);
+  if (!Number.isFinite(totalArea) || Math.abs(totalArea) < 1e-12) return 0;
+  return peakArea(peak, fit.model.modelType) / totalArea;
 }
 
 function renderReport() {
@@ -718,7 +730,7 @@ function parameterText(fit) {
     lines.push([param.name, format(param.value, 10)].join(","));
   });
   lines.push("");
-  lines.push("peak,center,width,amplitude,area,fixed_center");
+  lines.push("peak,center,width,amplitude,area,fractional_area,fixed_center");
   fit.model.peaks.forEach((peak, i) => {
     lines.push(
       [
@@ -727,6 +739,7 @@ function parameterText(fit) {
         format(peak.width, 8),
         format(peak.amplitude, 8),
         format(peakArea(peak, fit.model.modelType), 8),
+        format(peakFractionalArea(peak, fit), 10),
         peak.fixedCenter ? "true" : "false",
       ].join(","),
     );
@@ -761,6 +774,7 @@ function bestFitParameters(fit) {
     params.push({ name: `${prefix}.width`, value: peak.width });
     params.push({ name: `${prefix}.amplitude`, value: peak.amplitude });
     params.push({ name: `${prefix}.area`, value: peakArea(peak, fit.model.modelType) });
+    params.push({ name: `${prefix}.fractional_area`, value: peakFractionalArea(peak, fit) });
   });
   return params;
 }
@@ -805,7 +819,7 @@ function reportCsv(fit, datasetName = activeDataset().name) {
     rows.push(csvRow([param.name, format(param.value, 10)]));
   });
 
-  rows.push("", csvRow(["peak", "center", "width", "amplitude", "area", "fixed_center"]));
+  rows.push("", csvRow(["peak", "center", "width", "amplitude", "area", "fractional_area", "fixed_center"]));
   fit.model.peaks.forEach((peak, index) => {
     rows.push(
       csvRow([
@@ -814,6 +828,7 @@ function reportCsv(fit, datasetName = activeDataset().name) {
         format(peak.width, 10),
         format(peak.amplitude, 10),
         format(peakArea(peak, fit.model.modelType), 10),
+        format(peakFractionalArea(peak, fit), 10),
         peak.fixedCenter ? "true" : "false",
       ]),
     );
@@ -872,6 +887,7 @@ function exportPayload(fit = requireFit(), datasetName = activeDataset().name) {
       width: peak.width,
       amplitude: peak.amplitude,
       area: peakArea(peak, fit.model.modelType),
+      fractionalArea: peakFractionalArea(peak, fit),
       fixedCenter: peak.fixedCenter,
     })),
     fittedData: fit.fitted,
@@ -894,7 +910,7 @@ function htmlReport(fit, datasetName = activeDataset().name) {
   const peakRows = payload.peaks
     .map(
       (peak) =>
-        `<tr><td>${peak.id}</td><td>${format(peak.center, 8)}</td><td>${format(peak.width, 8)}</td><td>${format(peak.amplitude, 8)}</td><td>${format(peak.area, 8)}</td><td>${peak.fixedCenter}</td></tr>`,
+        `<tr><td>${peak.id}</td><td>${format(peak.center, 8)}</td><td>${format(peak.width, 8)}</td><td>${format(peak.amplitude, 8)}</td><td>${format(peak.area, 8)}</td><td>${format(peak.fractionalArea, 10)}</td><td>${peak.fixedCenter}</td></tr>`,
     )
     .join("");
   return `<!doctype html>
@@ -911,7 +927,7 @@ function htmlReport(fit, datasetName = activeDataset().name) {
 <h2>Best-Fit Parameters</h2>
 <table><thead><tr><th>Parameter</th><th>Value</th></tr></thead><tbody>${parameterRows}</tbody></table>
 <h2>Best-Fit Peaks</h2>
-<table><thead><tr><th>Peak</th><th>Center</th><th>Width</th><th>Amplitude</th><th>Area</th><th>Fixed Center</th></tr></thead><tbody>${peakRows}</tbody></table>
+<table><thead><tr><th>Peak</th><th>Center</th><th>Width</th><th>Amplitude</th><th>Area</th><th>Fractional Area</th><th>Fixed Center</th></tr></thead><tbody>${peakRows}</tbody></table>
 <h2>Fitted Data</h2>
 <p>The full fitted data is included in JSON and CSV exports. First rows:</p>
 <pre>${escapeHtml(fittedCsv(fit).split("\n").slice(0, 20).join("\n"))}</pre>
