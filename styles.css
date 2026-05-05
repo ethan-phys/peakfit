@@ -286,6 +286,11 @@ textarea:focus {
   width: 14px;
 }
 
+.model-toggle {
+  justify-content: flex-start;
+  margin-bottom: 10px;
+}
+
 .plot-stage {
   min-width: 0;
   padding: 13px;

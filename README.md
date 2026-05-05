@@ -22,6 +22,7 @@ Then visit `http://127.0.0.1:5173/`.
 - Select Gaussian, Lorentzian, or pseudo-Voigt peak shapes.
 - Use constant, linear, or no baseline.
 - Fit 1-6 peaks across all loaded datasets in one run.
+- Toggle group fit to optimize all loaded datasets together with shared peak centers.
 - Seed center guesses from data.
 - Fix peak centers while fitting width and amplitude.
 - View measured data, full fitted curve, peak components, and residuals.

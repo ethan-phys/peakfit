@@ -21,6 +21,7 @@ const els = {
   useFullRangeBtn: document.getElementById("useFullRangeBtn"),
   modelType: document.getElementById("modelType"),
   baselineType: document.getElementById("baselineType"),
+  groupFit: document.getElementById("groupFit"),
   peakCount: document.getElementById("peakCount"),
   peakConstraints: document.getElementById("peakConstraints"),
   seedPeaksBtn: document.getElementById("seedPeaksBtn"),
@@ -465,6 +466,133 @@ function buildFitResult(data, model) {
   };
 }
 
+function flattenGroupModels(models) {
+  const vector = [];
+  const meta = [];
+  const reference = models[0];
+  reference.peaks.forEach((peak, peakIndex) => {
+    if (!peak.fixedCenter) {
+      vector.push(peak.center);
+      meta.push({ type: "sharedCenter", peakIndex, key: "center", xSpan: reference.xSpan });
+    }
+  });
+
+  models.forEach((model, modelIndex) => {
+    if (model.baselineType !== "none") {
+      vector.push(model.baseline.c0);
+      meta.push({ type: "baseline", modelIndex, key: "c0" });
+    }
+    if (model.baselineType === "linear") {
+      vector.push(model.baseline.c1);
+      meta.push({ type: "baseline", modelIndex, key: "c1" });
+    }
+    model.peaks.forEach((peak, peakIndex) => {
+      vector.push(peak.amplitude);
+      meta.push({ type: "peak", modelIndex, peakIndex, key: "amplitude" });
+      vector.push(peak.width);
+      meta.push({ type: "peak", modelIndex, peakIndex, key: "width" });
+    });
+  });
+  return { vector, meta };
+}
+
+function applyGroupVector(initialModels, vector, meta) {
+  const nextModels = structuredClone(initialModels);
+  const sharedCenters = nextModels[0].peaks.map((peak) => peak.center);
+  meta.forEach((item, i) => {
+    const value = vector[i];
+    if (item.type === "sharedCenter") {
+      sharedCenters[item.peakIndex] = value;
+      return;
+    }
+    const model = nextModels[item.modelIndex];
+    if (item.type === "baseline") {
+      model.baseline[item.key] = value;
+      return;
+    }
+    const peak = model.peaks[item.peakIndex];
+    if (item.key === "amplitude") peak.amplitude = Math.max(value, 0);
+    if (item.key === "width") peak.width = Math.max(value, model.xSpan / 10000, 1e-9);
+  });
+
+  nextModels.forEach((model) => {
+    model.peaks.forEach((peak, peakIndex) => {
+      peak.center = sharedCenters[peakIndex];
+      peak.groupSharedCenter = true;
+    });
+    model.groupFit = true;
+  });
+  return nextModels;
+}
+
+function groupSse(fitInputs, models) {
+  return fitInputs.reduce((sum, input, index) => sum + sse(input.data, models[index]), 0);
+}
+
+function groupStep(item, models) {
+  const model = models[item.modelIndex ?? 0];
+  if (item.type === "sharedCenter") return item.xSpan / 18;
+  if (item.key === "width") return model.xSpan / 20;
+  if (item.key === "c1") return Math.max((model.yMax - model.yMin) / model.xSpan / 3, 0.01);
+  return Math.max((model.yMax - model.yMin) / 3, 1);
+}
+
+function fitGroupModels(fitInputs) {
+  const initialModels = fitInputs.map(({ data }) => initialFitModel(data));
+  const sharedCenters = initialModels[0].peaks.map((peak) => peak.center);
+  initialModels.forEach((model) => {
+    model.peaks.forEach((peak, peakIndex) => {
+      peak.center = sharedCenters[peakIndex];
+      peak.groupSharedCenter = true;
+    });
+    model.groupFit = true;
+  });
+
+  const { vector, meta } = flattenGroupModels(initialModels);
+  let current = vector.slice();
+  let currentModels = applyGroupVector(initialModels, current, meta);
+  let best = groupSse(fitInputs, currentModels);
+  let steps = meta.map((item) => groupStep(item, initialModels));
+
+  for (let iter = 0; iter < 180; iter += 1) {
+    let improved = false;
+    for (let i = 0; i < current.length; i += 1) {
+      const candidates = [current[i] + steps[i], current[i] - steps[i]];
+      let localBestValue = current[i];
+      let localBestScore = best;
+      for (const candidate of candidates) {
+        const test = current.slice();
+        test[i] = candidate;
+        const testModels = applyGroupVector(initialModels, test, meta);
+        const score = groupSse(fitInputs, testModels);
+        if (score < localBestScore) {
+          localBestScore = score;
+          localBestValue = candidate;
+        }
+      }
+      if (localBestScore < best) {
+        current[i] = localBestValue;
+        best = localBestScore;
+        improved = true;
+      }
+    }
+    if (!improved) steps = steps.map((step) => step * 0.62);
+    if (Math.max(...steps.map(Math.abs)) < 1e-8) break;
+  }
+
+  currentModels = applyGroupVector(initialModels, current, meta);
+  return fitInputs.map(({ data }, index) => {
+    const result = buildFitResult(data, currentModels[index]);
+    result.groupFit = {
+      enabled: true,
+      datasetCount: fitInputs.length,
+      sharedCenters: currentModels[index].peaks.map((peak) => peak.center),
+      totalSse: best,
+    };
+    return result;
+  });
+}
+
 function drawAll() {
   drawSpectrum();
   drawResiduals();
@@ -666,6 +794,7 @@ function renderResults() {
   els.statsList.innerHTML = `
     <dt>Dataset</dt><dd>${escapeHtml(dataset.name)}</dd>
     <dt>Loaded datasets</dt><dd>${state.datasets.length}</dd>
+    <dt>Group fit</dt><dd>${state.fit.model.groupFit ? "Enabled" : "Off"}</dd>
     <dt>Points</dt><dd>${stats.points}</dd>
     <dt>Parameters</dt><dd>${stats.parameters}</dd>
     <dt>Degrees of freedom</dt><dd>${stats.dof}</dd>
@@ -721,7 +850,7 @@ function renderReport() {
     const s = state.fit.stats;
     els.reportContent.innerHTML = `
       <strong>Dataset:</strong> ${escapeHtml(dataset.name)} (${state.datasets.filter((item) => item.fit).length} of ${state.datasets.length} fitted)<br>
-      <strong>Model:</strong> ${labelFor(els.modelType.value)} with ${state.fit.model.peaks.length} peak(s), ${labelFor(els.baselineType.value)} baseline<br>
+      <strong>Model:</strong> ${labelFor(els.modelType.value)} with ${state.fit.model.peaks.length} peak(s), ${labelFor(els.baselineType.value)} baseline${state.fit.model.groupFit ? ", group fit" : ""}<br>
       <strong>Equation:</strong> ${escapeHtml(modelFormula(state.fit.model))}<br>
       <strong>Range:</strong> ${format(state.fit.range.min, 6)} to ${format(state.fit.range.max, 6)}<br>
       <strong>Fit statistics:</strong> R² ${format(s.r2, 6)}, RMSE ${format(s.rmse, 6)}, reduced χ² ${format(s.reducedChi2, 6)}, SSE ${format(s.sse, 6)}<br>
@@ -814,6 +943,7 @@ function reportCsv(fit, datasetName = activeDataset().name) {
     csvComment(`dataset: ${datasetName}`),
     csvComment(`fitting_model.peak_shape: ${fit.model.modelType}`),
     csvComment(`fitting_model.baseline: ${fit.model.baselineType}`),
+    csvComment(`fitting_model.group_fit: ${fit.model.groupFit ? "true" : "false"}`),
     csvComment(`fitting_model.formula: ${modelFormula(fit.model)}`),
     csvComment(`fitting_model.range_min: ${format(fit.range.min, 10)}`),
     csvComment(`fitting_model.range_max: ${format(fit.range.max, 10)}`),
@@ -911,6 +1041,7 @@ function exportPayload(fit = requireFit(), datasetName = activeDataset().name) {
     model: {
       shape: fit.model.modelType,
       baseline: fit.model.baselineType,
+      groupFit: Boolean(fit.model.groupFit),
       formula: modelFormula(fit.model),
       range: fit.range,
       baselineParameters: {
@@ -960,7 +1091,7 @@ function htmlReport(fit, datasetName = activeDataset().name) {
 <h1>PeakFit Report</h1>
 <p><strong>Dataset:</strong> ${escapeHtml(payload.dataset)}</p>
 <h2>Fitting Model</h2>
-<p><strong>Peak shape:</strong> ${payload.model.shape}, <strong>Baseline:</strong> ${payload.model.baseline}, <strong>Range:</strong> ${format(fit.range.min, 8)} to ${format(fit.range.max, 8)}</p>
+<p><strong>Peak shape:</strong> ${payload.model.shape}, <strong>Baseline:</strong> ${payload.model.baseline}, <strong>Group fit:</strong> ${payload.model.groupFit}, <strong>Range:</strong> ${format(fit.range.min, 8)} to ${format(fit.range.max, 8)}</p>
 <p><strong>Equation:</strong> <code>${escapeHtml(payload.model.formula)}</code></p>
 <h2>Statistics</h2>
 <p>Points: ${payload.statistics.points}, Parameters: ${payload.statistics.parameters}, DOF: ${payload.statistics.dof}, R²: ${format(payload.statistics.r2, 8)}, RMSE: ${format(payload.statistics.rmse, 8)}, Reduced χ²: ${format(payload.statistics.reducedChi2, 8)}, SSE: ${format(payload.statistics.sse, 8)}</p>
@@ -1117,15 +1248,23 @@ function handleFit() {
     syncDataFromInput();
     if (!state.datasets.length) throw new Error("Load at least one dataset before fitting.");
     const fitInputs = state.datasets.map((dataset) => ({ dataset, data: getDatasetFitRangeData(dataset) }));
-    els.statusText.textContent = `Fitting ${fitInputs.length} dataset${fitInputs.length === 1 ? "" : "s"}...`;
+    const groupFit = els.groupFit.checked && fitInputs.length > 1;
+    els.statusText.textContent = `${groupFit ? "Group fitting" : "Fitting"} ${fitInputs.length} dataset${fitInputs.length === 1 ? "" : "s"}...`;
     window.setTimeout(() => {
       try {
-        fitInputs.forEach(({ dataset, data }) => {
-          dataset.fit = fitModel(data);
-        });
+        if (groupFit) {
+          const fits = fitGroupModels(fitInputs);
+          fitInputs.forEach(({ dataset }, index) => {
+            dataset.fit = fits[index];
+          });
+        } else {
+          fitInputs.forEach(({ dataset, data }) => {
+            dataset.fit = fitModel(data);
+          });
+        }
         syncActiveDataset();
         renderDatasetSelect();
-        els.statusText.textContent = `Fit complete: ${fitInputs.length} dataset${fitInputs.length === 1 ? "" : "s"}. Active R² ${format(state.fit.stats.r2, 5)}.`;
+        els.statusText.textContent = `${groupFit ? "Group fit" : "Fit"} complete: ${fitInputs.length} dataset${fitInputs.length === 1 ? "" : "s"}. Active R² ${format(state.fit.stats.r2, 5)}.`;
         drawAll();
       } catch (error) {
         els.statusText.textContent = error.message;
@@ -1222,6 +1361,10 @@ els.modelType.addEventListener("change", () => {
   drawAll();
 });
 els.baselineType.addEventListener("change", () => {
+  clearFits();
+  drawAll();
+});
+els.groupFit.addEventListener("change", () => {
   clearFits();
   drawAll();
 });
