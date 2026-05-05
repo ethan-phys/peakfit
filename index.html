@@ -1,158 +1,220 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>PeakFit Studio</title>
-    <link rel="stylesheet" href="styles.css" />
-  </head>
-  <body>
-    <div class="app-shell">
-      <header class="topbar">
-        <div class="brand">
-          <span class="brand-mark"></span>
-          <span>PeakFit Studio</span>
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>PeakFit Studio</title>
+        <link rel="stylesheet" href="styles.css" />
+    </head>
+    <body>
+        <div class="app-shell">
+            <header class="topbar">
+                <div class="brand">
+                    <span class="brand-mark"></span>
+                    <span>PeakFit Studio</span>
+                </div>
+                <div class="top-actions">
+                    <input
+                        id="fileInput"
+                        class="file-input"
+                        type="file"
+                        accept=".csv,.txt,.dat"
+                        multiple
+                    />
+                    <button id="importBtn" type="button">Import</button>
+                    <button id="exampleBtn" type="button">Example Data</button>
+                    <button id="fitBtn" type="button" class="primary">
+                        Fit All
+                    </button>
+                    <button id="exportBtn" type="button">Export Report</button>
+                </div>
+            </header>
+
+            <main class="workspace">
+                <aside class="sidebar">
+                    <section class="panel">
+                        <h2>Data</h2>
+                        <label>
+                            Active dataset
+                            <select id="datasetSelect"></select>
+                        </label>
+                        <label>
+                            Spectrum lines
+                            <textarea
+                                id="dataInput"
+                                spellcheck="false"
+                            ></textarea>
+                        </label>
+                        <p class="hint">
+                            Paste two columns: x and intensity. Separate
+                            datasets with blank lines or # dataset names.
+                        </p>
+                    </section>
+
+                    <section class="panel">
+                        <h2>Fit Range</h2>
+                        <div class="two-col">
+                            <label>
+                                Min x
+                                <input id="rangeMin" type="number" step="any" />
+                            </label>
+                            <label>
+                                Max x
+                                <input id="rangeMax" type="number" step="any" />
+                            </label>
+                        </div>
+                        <button
+                            id="useFullRangeBtn"
+                            type="button"
+                            class="secondary"
+                        >
+                            Use Full Range
+                        </button>
+                    </section>
+
+                    <section class="panel">
+                        <h2>Model</h2>
+                        <label>
+                            Peak shape
+                            <select id="modelType">
+                                <option value="gaussian">Gaussian</option>
+                                <option value="lorentzian">Lorentzian</option>
+                                <option value="pseudoVoigt">
+                                    Pseudo-Voigt
+                                </option>
+                            </select>
+                        </label>
+                        <label>
+                            Baseline
+                            <select id="baselineType">
+                                <option value="constant">Constant</option>
+                                <option value="linear">Linear</option>
+                                <option value="none">None</option>
+                            </select>
+                        </label>
+                        <label>
+                            Number of peaks
+                            <input
+                                id="peakCount"
+                                type="number"
+                                min="1"
+                                max="6"
+                                step="1"
+                                value="2"
+                            />
+                        </label>
+                        <label class="check-label model-toggle">
+                            <input id="groupFit" type="checkbox" />
+                            Group fit
+                        </label>
+                    </section>
+
+                    <section class="panel constraints-panel">
+                        <div class="section-row">
+                            <h2>Peak Constraints</h2>
+                            <button
+                                id="seedPeaksBtn"
+                                type="button"
+                                class="icon-button"
+                                title="Seed from data"
+                            >
+                                ↻
+                            </button>
+                        </div>
+                        <div id="peakConstraints"></div>
+                    </section>
+                </aside>
+
+                <section class="plot-stage">
+                    <div class="plot-toolbar">
+                        <div>
+                            <h1>Spectrum Fit</h1>
+                            <p id="statusText">
+                                Load data or use the example spectrum.
+                            </p>
+                        </div>
+                        <div class="legend">
+                            <span><i class="data-line"></i>data</span>
+                            <span><i class="fit-line"></i>fit</span>
+                            <span><i class="peak-line"></i>components</span>
+                            <span><i class="range-fill"></i>range</span>
+                        </div>
+                    </div>
+                    <div class="canvas-wrap">
+                        <canvas
+                            id="spectrumCanvas"
+                            width="1000"
+                            height="560"
+                        ></canvas>
+                    </div>
+                    <div class="residual-wrap">
+                        <canvas
+                            id="residualCanvas"
+                            width="1000"
+                            height="170"
+                        ></canvas>
+                    </div>
+                    <section class="report-drawer">
+                        <div class="tabs">
+                            <button
+                                class="tab active"
+                                type="button"
+                                data-tab="summary"
+                            >
+                                Summary
+                            </button>
+                            <button class="tab" type="button" data-tab="params">
+                                Parameters
+                            </button>
+                            <button class="tab" type="button" data-tab="fitted">
+                                Fitted Data
+                            </button>
+                        </div>
+                        <div id="reportContent" class="report-content"></div>
+                    </section>
+                </section>
+
+                <aside class="results">
+                    <section class="panel">
+                        <h2>Fit Statistics</h2>
+                        <dl id="statsList" class="stats-list"></dl>
+                    </section>
+                    <section class="panel">
+                        <h2>Best-Fit Peaks</h2>
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>#</th>
+                                        <th>Center</th>
+                                        <th>Width</th>
+                                        <th>Amp</th>
+                                        <th>Area</th>
+                                        <th>Frac. Area</th>
+                                    </tr>
+                                </thead>
+                                <tbody id="peaksTable"></tbody>
+                            </table>
+                        </div>
+                    </section>
+                    <section class="panel">
+                        <h2>Export</h2>
+                        <div class="export-grid">
+                            <button id="downloadJsonBtn" type="button">
+                                JSON
+                            </button>
+                            <button id="downloadCsvBtn" type="button">
+                                CSV
+                            </button>
+                            <button id="downloadHtmlBtn" type="button">
+                                HTML Report
+                            </button>
+                        </div>
+                    </section>
+                </aside>
+            </main>
         </div>
-        <div class="top-actions">
-          <input id="fileInput" class="file-input" type="file" accept=".csv,.txt,.dat" multiple />
-          <button id="importBtn" type="button">Import</button>
-          <button id="exampleBtn" type="button">Example Data</button>
-          <button id="fitBtn" type="button" class="primary">Fit All</button>
-          <button id="exportBtn" type="button">Export Report</button>
-        </div>
-      </header>
 
-      <main class="workspace">
-        <aside class="sidebar">
-          <section class="panel">
-            <h2>Data</h2>
-            <label>
-              Active dataset
-              <select id="datasetSelect"></select>
-            </label>
-            <label>
-              Spectrum lines
-              <textarea id="dataInput" spellcheck="false"></textarea>
-            </label>
-            <p class="hint">Paste two columns: x and intensity. Separate datasets with blank lines or # dataset names.</p>
-          </section>
-
-          <section class="panel">
-            <h2>Fit Range</h2>
-            <div class="two-col">
-              <label>
-                Min x
-                <input id="rangeMin" type="number" step="any" />
-              </label>
-              <label>
-                Max x
-                <input id="rangeMax" type="number" step="any" />
-              </label>
-            </div>
-            <button id="useFullRangeBtn" type="button" class="secondary">Use Full Range</button>
-          </section>
-
-          <section class="panel">
-            <h2>Model</h2>
-            <label>
-              Peak shape
-              <select id="modelType">
-                <option value="gaussian">Gaussian</option>
-                <option value="lorentzian">Lorentzian</option>
-                <option value="pseudoVoigt">Pseudo-Voigt</option>
-              </select>
-            </label>
-            <label>
-              Baseline
-              <select id="baselineType">
-                <option value="constant">Constant</option>
-                <option value="linear">Linear</option>
-                <option value="none">None</option>
-              </select>
-            </label>
-            <label>
-              Number of peaks
-              <input id="peakCount" type="number" min="1" max="6" step="1" value="2" />
-            </label>
-            <label class="check-label model-toggle">
-              <input id="groupFit" type="checkbox" />
-              Group fit
-            </label>
-          </section>
-
-          <section class="panel constraints-panel">
-            <div class="section-row">
-              <h2>Peak Constraints</h2>
-              <button id="seedPeaksBtn" type="button" class="icon-button" title="Seed from data">↻</button>
-            </div>
-            <div id="peakConstraints"></div>
-          </section>
-        </aside>
-
-        <section class="plot-stage">
-          <div class="plot-toolbar">
-            <div>
-              <h1>Spectrum Fit</h1>
-              <p id="statusText">Load data or use the example spectrum.</p>
-            </div>
-            <div class="legend">
-              <span><i class="data-line"></i>data</span>
-              <span><i class="fit-line"></i>fit</span>
-              <span><i class="peak-line"></i>components</span>
-              <span><i class="range-fill"></i>range</span>
-            </div>
-          </div>
-          <div class="canvas-wrap">
-            <canvas id="spectrumCanvas" width="1000" height="560"></canvas>
-          </div>
-          <div class="residual-wrap">
-            <canvas id="residualCanvas" width="1000" height="170"></canvas>
-          </div>
-          <section class="report-drawer">
-            <div class="tabs">
-              <button class="tab active" type="button" data-tab="summary">Summary</button>
-              <button class="tab" type="button" data-tab="params">Parameters</button>
-              <button class="tab" type="button" data-tab="fitted">Fitted Data</button>
-            </div>
-            <div id="reportContent" class="report-content"></div>
-          </section>
-        </section>
-
-        <aside class="results">
-          <section class="panel">
-            <h2>Fit Statistics</h2>
-            <dl id="statsList" class="stats-list"></dl>
-          </section>
-          <section class="panel">
-            <h2>Best-Fit Peaks</h2>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>#</th>
-                    <th>Center</th>
-                    <th>Width</th>
-                    <th>Amplitude</th>
-                    <th>Area</th>
-                    <th>Frac. Area</th>
-                  </tr>
-                </thead>
-                <tbody id="peaksTable"></tbody>
-              </table>
-            </div>
-          </section>
-          <section class="panel">
-            <h2>Export</h2>
-            <div class="export-grid">
-              <button id="downloadJsonBtn" type="button">JSON</button>
-              <button id="downloadCsvBtn" type="button">CSV</button>
-              <button id="downloadHtmlBtn" type="button">HTML Report</button>
-            </div>
-          </section>
-        </aside>
-      </main>
-    </div>
-
-    <script src="app.js"></script>
-  </body>
+        <script src="app.js"></script>
+    </body>
 </html>
