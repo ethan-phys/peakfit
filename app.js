@@ -871,10 +871,10 @@ function reportFileName(datasetName, index, usedNames) {
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "") || `dataset_${index + 1}`;
-  let candidate = `fit_${base}.scv`;
+  let candidate = `fit_${base}.csv`;
   let suffix = 2;
   while (usedNames.has(candidate)) {
-    candidate = `fit_${base}_${suffix}.scv`;
+    candidate = `fit_${base}_${suffix}.csv`;
     suffix += 1;
   }
   usedNames.add(candidate);
@@ -966,7 +966,7 @@ function htmlReport(fit, datasetName = activeDataset().name) {
 <h2>Best-Fit Peaks</h2>
 <table><thead><tr><th>Peak</th><th>Center</th><th>Width</th><th>Amplitude</th><th>Area</th><th>Fractional Area</th><th>Fixed Center</th></tr></thead><tbody>${peakRows}</tbody></table>
 <h2>Fitted Data</h2>
-<p>The full fitted data is included in JSON and SCV exports. First rows:</p>
+<p>The full fitted data is included in JSON and CSV exports. First rows:</p>
 <pre>${escapeHtml(fittedCsv(fit).split("\n").slice(0, 20).join("\n"))}</pre>
 </body></html>`;
 }
