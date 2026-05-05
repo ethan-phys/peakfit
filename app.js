@@ -855,6 +855,31 @@ function reportAllCsv() {
     .join("\n\n");
 }
 
+function reportFiles() {
+  const usedNames = new Set();
+  return requireFits().map((dataset, index) => ({
+    name: reportFileName(dataset.name, index, usedNames),
+    content: reportCsv(dataset.fit, dataset.name),
+  }));
+}
+
+function reportFileName(datasetName, index, usedNames) {
+  const withoutExtension = String(datasetName || `dataset_${index + 1}`).replace(/\.[^.]+$/, "");
+  const base = withoutExtension
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "") || `dataset_${index + 1}`;
+  let candidate = `fit_${base}.scv`;
+  let suffix = 2;
+  while (usedNames.has(candidate)) {
+    candidate = `fit_${base}_${suffix}.scv`;
+    suffix += 1;
+  }
+  usedNames.add(candidate);
+  return candidate;
+}
+
 function csvRow(values) {
   return values.map(csvCell).join(",");
 }
@@ -940,7 +965,7 @@ function htmlReport(fit, datasetName = activeDataset().name) {
 <h2>Best-Fit Peaks</h2>
 <table><thead><tr><th>Peak</th><th>Center</th><th>Width</th><th>Amplitude</th><th>Area</th><th>Fractional Area</th><th>Fixed Center</th></tr></thead><tbody>${peakRows}</tbody></table>
 <h2>Fitted Data</h2>
-<p>The full fitted data is included in JSON and CSV exports. First rows:</p>
+<p>The full fitted data is included in JSON and SCV exports. First rows:</p>
 <pre>${escapeHtml(fittedCsv(fit).split("\n").slice(0, 20).join("\n"))}</pre>
 </body></html>`;
 }
@@ -961,13 +986,126 @@ ${reports}
 }
 
 function download(filename, content, type) {
-  const blob = new Blob([content], { type });
+  downloadBlob(filename, new Blob([content], { type }));
+}
+
+function downloadBlob(filename, blob) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;
   link.download = filename;
   link.click();
   URL.revokeObjectURL(url);
+}
+
+function zipBlob(files) {
+  const encoder = new TextEncoder();
+  const now = new Date();
+  const { dosTime, dosDate } = zipDateParts(now);
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  files.forEach((file) => {
+    const nameBytes = encoder.encode(file.name);
+    const dataBytes = encoder.encode(file.content);
+    const crc = crc32(dataBytes);
+    const localHeader = binaryHeader([
+      [4, 0x04034b50],
+      [2, 20],
+      [2, 0x0800],
+      [2, 0],
+      [2, dosTime],
+      [2, dosDate],
+      [4, crc],
+      [4, dataBytes.length],
+      [4, dataBytes.length],
+      [2, nameBytes.length],
+      [2, 0],
+    ]);
+    localParts.push(localHeader, nameBytes, dataBytes);
+
+    const centralHeader = binaryHeader([
+      [4, 0x02014b50],
+      [2, 20],
+      [2, 20],
+      [2, 0x0800],
+      [2, 0],
+      [2, dosTime],
+      [2, dosDate],
+      [4, crc],
+      [4, dataBytes.length],
+      [4, dataBytes.length],
+      [2, nameBytes.length],
+      [2, 0],
+      [2, 0],
+      [2, 0],
+      [2, 0],
+      [4, 0],
+      [4, offset],
+    ]);
+    centralParts.push(centralHeader, nameBytes);
+    offset += localHeader.length + nameBytes.length + dataBytes.length;
+  });
+
+  const centralSize = centralParts.reduce((sum, part) => sum + part.length, 0);
+  const endHeader = binaryHeader([
+    [4, 0x06054b50],
+    [2, 0],
+    [2, 0],
+    [2, files.length],
+    [2, files.length],
+    [4, centralSize],
+    [4, offset],
+    [2, 0],
+  ]);
+  return new Blob([...localParts, ...centralParts, endHeader], { type: "application/zip" });
+}
+
+function binaryHeader(fields) {
+  const size = fields.reduce((sum, [bytes]) => sum + bytes, 0);
+  const buffer = new ArrayBuffer(size);
+  const view = new DataView(buffer);
+  let offset = 0;
+  fields.forEach(([bytes, value]) => {
+    if (bytes === 2) view.setUint16(offset, value, true);
+    if (bytes === 4) view.setUint32(offset, value >>> 0, true);
+    offset += bytes;
+  });
+  return new Uint8Array(buffer);
+}
+
+function zipDateParts(date) {
+  const year = Math.max(date.getFullYear(), 1980);
+  return {
+    dosTime: (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2),
+    dosDate: ((year - 1980) << 9) | ((date.getMonth() + 1) << 5) | date.getDate(),
+  };
+}
+
+const crcTable = Array.from({ length: 256 }, (_, index) => {
+  let value = index;
+  for (let i = 0; i < 8; i += 1) {
+    value = value & 1 ? 0xedb88320 ^ (value >>> 1) : value >>> 1;
+  }
+  return value >>> 0;
+});
+
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  bytes.forEach((byte) => {
+    crc = crcTable[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  });
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function downloadScvReports() {
+  const files = reportFiles();
+  if (files.length === 1) {
+    download(files[0].name, files[0].content, "text/csv");
+    return;
+  }
+  downloadBlob("fit_reports.zip", zipBlob(files));
 }
 
 function handleFit() {
@@ -1113,7 +1251,7 @@ els.downloadJsonBtn.addEventListener("click", () => {
 });
 els.downloadCsvBtn.addEventListener("click", () => {
   try {
-    download("peakfit-report.csv", reportAllCsv(), "text/csv");
+    downloadScvReports();
   } catch (error) {
     els.statusText.textContent = error.message;
   }
