@@ -811,30 +811,29 @@ function fittedCsv(fit) {
 
 function reportCsv(fit, datasetName = activeDataset().name) {
   const rows = [
-    csvRow(["section", "field", "value"]),
-    csvRow(["dataset", "name", datasetName]),
-    csvRow(["fitting_model", "peak_shape", fit.model.modelType]),
-    csvRow(["fitting_model", "baseline", fit.model.baselineType]),
-    csvRow(["fitting_model", "formula", modelFormula(fit.model)]),
-    csvRow(["fitting_model", "range_min", format(fit.range.min, 10)]),
-    csvRow(["fitting_model", "range_max", format(fit.range.max, 10)]),
-    "",
-    csvRow(["section", "field", "value"]),
+    csvComment(`dataset: ${datasetName}`),
+    csvComment(`fitting_model.peak_shape: ${fit.model.modelType}`),
+    csvComment(`fitting_model.baseline: ${fit.model.baselineType}`),
+    csvComment(`fitting_model.formula: ${modelFormula(fit.model)}`),
+    csvComment(`fitting_model.range_min: ${format(fit.range.min, 10)}`),
+    csvComment(`fitting_model.range_max: ${format(fit.range.max, 10)}`),
+    csvComment("statistics"),
   ];
 
   Object.entries(fit.stats).forEach(([key, value]) => {
-    rows.push(csvRow(["statistics", key, format(value, 10)]));
+    rows.push(csvComment(`${key}: ${format(value, 10)}`));
   });
 
-  rows.push("", csvRow(["parameter", "value"]));
+  rows.push(csvComment("best_fit_parameters"));
   bestFitParameters(fit).forEach((param) => {
-    rows.push(csvRow([param.name, format(param.value, 10)]));
+    rows.push(csvComment(`${param.name}: ${format(param.value, 10)}`));
   });
 
-  rows.push("", csvRow(["peak", "center", "width", "amplitude", "area", "fractional_area", "fixed_center"]));
+  rows.push(csvComment("best_fit_peaks"));
+  rows.push(csvComment("peak,center,width,amplitude,area,fractional_area,fixed_center"));
   fit.model.peaks.forEach((peak, index) => {
     rows.push(
-      csvRow([
+      csvComment([
         `P${index + 1}`,
         format(peak.center, 10),
         format(peak.width, 10),
@@ -842,11 +841,11 @@ function reportCsv(fit, datasetName = activeDataset().name) {
         format(peakArea(peak, fit.model.modelType), 10),
         format(peakFractionalArea(peak, fit), 10),
         peak.fixedCenter ? "true" : "false",
-      ]),
+      ].join(",")),
     );
   });
 
-  rows.push("", "fitted_data", fittedCsv(fit));
+  rows.push("", fittedCsv(fit));
   return rows.join("\n");
 }
 
@@ -889,6 +888,10 @@ function csvCell(value) {
   const text = String(value ?? "");
   if (/[",\n\r]/.test(text)) return `"${text.replace(/"/g, '""')}"`;
   return text;
+}
+
+function csvComment(value) {
+  return `# ${String(value).replace(/\r?\n/g, " ")}`;
 }
 
 function requireFit() {
