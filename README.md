@@ -18,6 +18,7 @@ Then visit `http://127.0.0.1:5173/`.
 - Separate pasted datasets with blank lines or `# dataset name` headers.
 - Import multiple `.csv`, `.txt`, or `.dat` files at once.
 - Choose a fitting range.
+- Automatically zoom the plot to the selected fitting range.
 - Select Gaussian, Lorentzian, or pseudo-Voigt peak shapes.
 - Use constant, linear, or no baseline.
 - Fit 1-6 peaks across all loaded datasets in one run.

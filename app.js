@@ -480,15 +480,14 @@ function drawSpectrum() {
     return;
   }
   const fit = state.fit;
-  const xMin = data[0].x;
-  const xMax = data[data.length - 1].x;
-  const yValues = data.map((p) => p.y);
+  const plotWindow = spectrumPlotWindow(data);
+  const yValues = plotWindow.data.map((p) => p.y);
   if (fit) fit.fitted.forEach((p) => yValues.push(p.yFit, ...p.components));
-  const bounds = padBounds(xMin, xMax, Math.min(...yValues), Math.max(...yValues));
+  const bounds = padBounds(plotWindow.xMin, plotWindow.xMax, Math.min(...yValues), Math.max(...yValues));
   const plot = makePlot(canvas, bounds);
   drawGrid(ctx, plot, bounds);
   drawRange(ctx, plot, bounds);
-  drawPolyline(ctx, plot, data, "#26343b", 1.35, (p) => p.y);
+  drawPolyline(ctx, plot, plotWindow.data, "#26343b", 1.35, (p) => p.y);
   if (fit) {
     const colors = ["#d8911d", "#c64b48", "#7c67c7", "#277a50", "#a16c42", "#5e7d8b"];
     fit.model.peaks.forEach((_, index) => {
@@ -497,6 +496,18 @@ function drawSpectrum() {
     drawPolyline(ctx, plot, fit.fitted, "#118a8a", 2.4, (p) => p.yFit);
   }
   drawAxesLabels(ctx, plot, "x", "intensity");
+}
+
+function spectrumPlotWindow(data) {
+  const min = Number(els.rangeMin.value);
+  const max = Number(els.rangeMax.value);
+  if (Number.isFinite(min) && Number.isFinite(max) && min < max) {
+    const rangedData = data.filter((p) => p.x >= min && p.x <= max);
+    if (rangedData.length >= 2) {
+      return { data: rangedData, xMin: min, xMax: max };
+    }
+  }
+  return { data, xMin: data[0].x, xMax: data[data.length - 1].x };
 }
 
 function drawResiduals() {
