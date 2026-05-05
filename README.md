@@ -4,6 +4,8 @@ PeakFit Studio is a browser-based tool for fitting spectrum-line peak data.
 
 ## Run
 
+On macOS, double-click `Open PeakFit.command`.
+
 Open `index.html` directly in a browser, or serve the folder:
 
 ```bash
