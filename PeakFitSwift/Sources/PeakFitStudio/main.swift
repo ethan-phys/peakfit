@@ -1,0 +1,889 @@
+import SwiftUI
+import AppKit
+
+struct DataPoint: Identifiable {
+    let id = UUID()
+    let x: Double
+    let y: Double
+}
+
+struct Dataset: Identifiable {
+    let id = UUID()
+    var name: String
+    var data: [DataPoint]
+    var fit: FitResult?
+}
+
+struct Peak {
+    var amplitude: Double
+    var center: Double
+    var width: Double
+    var fixedCenter: Bool
+}
+
+struct FitModel {
+    var shape: PeakShape
+    var baseline: BaselineType
+    var peaks: [Peak]
+    var c0: Double
+    var c1: Double
+    var x0: Double
+    var yMin: Double
+    var yMax: Double
+    var xSpan: Double
+    var groupFit: Bool = false
+}
+
+struct FitRow: Identifiable {
+    let id = UUID()
+    let x: Double
+    let observed: Double
+    let fitted: Double
+    let residual: Double
+    let components: [Double]
+}
+
+struct FitStats {
+    let points: Int
+    let parameters: Int
+    let dof: Int
+    let sse: Double
+    let rmse: Double
+    let reducedChi2: Double
+    let r2: Double
+    let maxAbsResidual: Double
+}
+
+struct FitResult {
+    var model: FitModel
+    var rows: [FitRow]
+    var stats: FitStats
+    var range: ClosedRange<Double>
+    var sharedCenters: [Double] = []
+}
+
+enum PeakShape: String, CaseIterable, Identifiable {
+    case gaussian = "Gaussian"
+    case lorentzian = "Lorentzian"
+    case pseudoVoigt = "Pseudo-Voigt"
+    var id: String { rawValue }
+}
+
+enum BaselineType: String, CaseIterable, Identifiable {
+    case constant = "Constant"
+    case linear = "Linear"
+    case none = "None"
+    var id: String { rawValue }
+}
+
+struct PeakConstraint: Identifiable {
+    let id = UUID()
+    var center: Double
+    var fixed: Bool
+}
+
+@MainActor
+final class PeakFitStore: ObservableObject {
+    @Published var datasets: [Dataset] = []
+    @Published var activeDatasetID: Dataset.ID?
+    @Published var rawText = ""
+    @Published var rangeMin = ""
+    @Published var rangeMax = ""
+    @Published var shape: PeakShape = .gaussian
+    @Published var baseline: BaselineType = .constant
+    @Published var peakCount = 3
+    @Published var groupFit = false
+    @Published var constraints: [PeakConstraint] = []
+    @Published var status = "Load data or use the example spectrum."
+
+    init() {
+        loadExample()
+    }
+
+    var activeDataset: Dataset? {
+        datasets.first { $0.id == activeDatasetID } ?? datasets.first
+    }
+
+    var activeFit: FitResult? {
+        activeDataset?.fit
+    }
+
+    func loadExample() {
+        rawText = [exampleDataset(name: "Sample A", shift: 0, scale: 1, offset: 0),
+                   exampleDataset(name: "Sample B", shift: 1.4, scale: 0.82, offset: 7)].joined(separator: "\n\n")
+        syncDatasets(resetRange: true)
+        peakCount = 3
+        seedConstraints()
+        status = "Two example datasets loaded."
+    }
+
+    func importFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.commaSeparatedText, .plainText, .data]
+        if panel.runModal() == .OK {
+            let blocks = panel.urls.compactMap { url -> String? in
+                guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+                return "# \(url.lastPathComponent)\n\(text)"
+            }
+            rawText = blocks.joined(separator: "\n\n")
+            syncDatasets(resetRange: true)
+            seedConstraints()
+            status = "\(blocks.count) file\(blocks.count == 1 ? "" : "s") imported."
+        }
+    }
+
+    func syncDatasets(resetRange: Bool = false) {
+        let previous = Dictionary(uniqueKeysWithValues: datasets.map { ($0.name, $0.fit) })
+        var next = parseDatasets(rawText)
+        for index in next.indices {
+            next[index].fit = previous[next[index].name] ?? nil
+        }
+        datasets = next
+        if activeDatasetID == nil || !datasets.contains(where: { $0.id == activeDatasetID }) {
+            activeDatasetID = datasets.first?.id
+        }
+        if resetRange, let data = activeDataset?.data, let first = data.first, let last = data.last {
+            rangeMin = format(first.x, digits: 6)
+            rangeMax = format(last.x, digits: 6)
+        }
+    }
+
+    func useFullRange() {
+        syncDatasets()
+        guard let data = activeDataset?.data, let first = data.first, let last = data.last else { return }
+        rangeMin = format(first.x, digits: 6)
+        rangeMax = format(last.x, digits: 6)
+        clearFits()
+        seedConstraints()
+    }
+
+    func seedConstraints() {
+        guard let data = fitRangeData(for: activeDataset) ?? activeDataset?.data else { return }
+        let seeds = estimateInitialPeaks(data: data, count: peakCount)
+        constraints = seeds.map { PeakConstraint(center: $0.center, fixed: false) }
+    }
+
+    func clearFits() {
+        for index in datasets.indices {
+            datasets[index].fit = nil
+        }
+    }
+
+    func fitAll() {
+        syncDatasets()
+        let inputs = datasets.compactMap { dataset -> (Int, [DataPoint])? in
+            guard let index = datasets.firstIndex(where: { $0.id == dataset.id }),
+                  let data = fitRangeData(for: dataset), data.count >= 8 else { return nil }
+            return (index, data)
+        }
+        guard !inputs.isEmpty else {
+            status = "Load at least one dataset with 8 points in range."
+            return
+        }
+        if groupFit && inputs.count > 1 {
+            let fits = fitGroup(inputs: inputs.map { $0.1 })
+            for (offset, input) in inputs.enumerated() {
+                datasets[input.0].fit = fits[offset]
+            }
+            status = "Group fit complete: \(inputs.count) datasets."
+        } else {
+            for input in inputs {
+                datasets[input.0].fit = fitModel(data: input.1)
+            }
+            status = "Fit complete: \(inputs.count) dataset\(inputs.count == 1 ? "" : "s")."
+        }
+    }
+
+    func exportCSV() {
+        let fitted = datasets.filter { $0.fit != nil }
+        guard !fitted.isEmpty else {
+            status = "Run a fit before exporting."
+            return
+        }
+        let panel = NSSavePanel()
+        panel.canCreateDirectories = true
+        panel.nameFieldStringValue = fitted.count == 1 ? "fit_\(safeName(fitted[0].name)).csv" : "fit_reports"
+        if fitted.count == 1 {
+            panel.allowedContentTypes = [.commaSeparatedText]
+        }
+        if panel.runModal() == .OK, let url = panel.url {
+            do {
+                if fitted.count == 1, let fit = fitted[0].fit {
+                    try reportCSV(fit: fit, datasetName: fitted[0].name).write(to: url, atomically: true, encoding: .utf8)
+                } else {
+                    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                    for dataset in fitted {
+                        guard let fit = dataset.fit else { continue }
+                        let fileURL = url.appendingPathComponent("fit_\(safeName(dataset.name)).csv")
+                        try reportCSV(fit: fit, datasetName: dataset.name).write(to: fileURL, atomically: true, encoding: .utf8)
+                    }
+                }
+                status = "CSV export complete."
+            } catch {
+                status = "Export failed: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    private func fitRangeData(for dataset: Dataset?) -> [DataPoint]? {
+        guard let dataset else { return nil }
+        guard let min = Double(rangeMin), let max = Double(rangeMax), min < max else { return dataset.data }
+        let selected = dataset.data.filter { $0.x >= min && $0.x <= max }
+        return selected.isEmpty ? dataset.data : selected
+    }
+
+    private func fitModel(data: [DataPoint]) -> FitResult {
+        let initial = initialModel(data: data)
+        let flattened = flatten(model: initial)
+        var current = flattened.vector
+        var bestModel = apply(vector: current, meta: flattened.meta, to: initial)
+        var best = sse(data: data, model: bestModel)
+        var steps = flattened.meta.map { step(for: $0, model: initial) }
+
+        for _ in 0..<180 {
+            var improved = false
+            for index in current.indices {
+                var localValue = current[index]
+                var localScore = best
+                for candidate in [current[index] + steps[index], current[index] - steps[index]] {
+                    var test = current
+                    test[index] = candidate
+                    let model = apply(vector: test, meta: flattened.meta, to: initial)
+                    let score = sse(data: data, model: model)
+                    if score < localScore {
+                        localScore = score
+                        localValue = candidate
+                    }
+                }
+                if localScore < best {
+                    current[index] = localValue
+                    best = localScore
+                    bestModel = apply(vector: current, meta: flattened.meta, to: initial)
+                    improved = true
+                }
+            }
+            if !improved { steps = steps.map { $0 * 0.62 } }
+            if steps.map(abs).max() ?? 0 < 1e-8 { break }
+        }
+        return buildFit(data: data, model: bestModel)
+    }
+
+    private func fitGroup(inputs: [[DataPoint]]) -> [FitResult] {
+        var models = inputs.map(initialModel)
+        let centers = models[0].peaks.map(\.center)
+        for modelIndex in models.indices {
+            for peakIndex in models[modelIndex].peaks.indices {
+                models[modelIndex].peaks[peakIndex].center = centers[peakIndex]
+            }
+            models[modelIndex].groupFit = true
+        }
+        let flattened = flattenGroup(models: models)
+        var current = flattened.vector
+        var bestModels = applyGroup(vector: current, meta: flattened.meta, to: models)
+        var best = groupSSE(inputs: inputs, models: bestModels)
+        var steps = flattened.meta.map { groupStep(for: $0, models: models) }
+
+        for _ in 0..<180 {
+            var improved = false
+            for index in current.indices {
+                var localValue = current[index]
+                var localScore = best
+                for candidate in [current[index] + steps[index], current[index] - steps[index]] {
+                    var test = current
+                    test[index] = candidate
+                    let nextModels = applyGroup(vector: test, meta: flattened.meta, to: models)
+                    let score = groupSSE(inputs: inputs, models: nextModels)
+                    if score < localScore {
+                        localScore = score
+                        localValue = candidate
+                    }
+                }
+                if localScore < best {
+                    current[index] = localValue
+                    best = localScore
+                    bestModels = applyGroup(vector: current, meta: flattened.meta, to: models)
+                    improved = true
+                }
+            }
+            if !improved { steps = steps.map { $0 * 0.62 } }
+            if steps.map(abs).max() ?? 0 < 1e-8 { break }
+        }
+        return inputs.indices.map { buildFit(data: inputs[$0], model: bestModels[$0]) }
+    }
+
+    private func initialModel(data: [DataPoint]) -> FitModel {
+        let seeds = estimateInitialPeaks(data: data, count: peakCount)
+        let yValues = data.map(\.y)
+        let yMin = yValues.min() ?? 0
+        let yMax = yValues.max() ?? 1
+        let span = (data.last?.x ?? 1) - (data.first?.x ?? 0)
+        return FitModel(
+            shape: shape,
+            baseline: baseline,
+            peaks: seeds.enumerated().map { index, seed in
+                Peak(amplitude: max(seed.amplitude, 1e-6),
+                     center: constraints.indices.contains(index) ? constraints[index].center : seed.center,
+                     width: max(seed.width, span / 200, 1e-6),
+                     fixedCenter: constraints.indices.contains(index) && constraints[index].fixed)
+            },
+            c0: baseline == .none ? 0 : yMin,
+            c1: baseline == .linear ? ((yValues.last ?? 0) - (yValues.first ?? 0)) / max(span, 1e-9) : 0,
+            x0: data.first?.x ?? 0,
+            yMin: yMin,
+            yMax: yMax,
+            xSpan: max(span, 1e-9)
+        )
+    }
+
+    private func buildFit(data: [DataPoint], model: FitModel) -> FitResult {
+        let rows = data.map { point -> FitRow in
+            let components = model.peaks.map { peakValue(x: point.x, peak: $0, shape: model.shape) }
+            let fitted = baselineAt(x: point.x, model: model) + components.reduce(0, +)
+            return FitRow(x: point.x, observed: point.y, fitted: fitted, residual: point.y - fitted, components: components)
+        }
+        let residuals = rows.map(\.residual)
+        let yMean = data.map(\.y).reduce(0, +) / Double(max(data.count, 1))
+        let sse = residuals.map { $0 * $0 }.reduce(0, +)
+        let total = data.map { pow($0.y - yMean, 2) }.reduce(0, +)
+        let parameters = flatten(model: model).vector.count
+        let dof = max(data.count - parameters, 1)
+        let stats = FitStats(points: data.count,
+                             parameters: parameters,
+                             dof: dof,
+                             sse: sse,
+                             rmse: sqrt(sse / Double(max(data.count, 1))),
+                             reducedChi2: sse / Double(dof),
+                             r2: total > 0 ? 1 - sse / total : 1,
+                             maxAbsResidual: residuals.map(abs).max() ?? 0)
+        return FitResult(model: model, rows: rows, stats: stats, range: (data.first!.x)...(data.last!.x), sharedCenters: model.groupFit ? model.peaks.map(\.center) : [])
+    }
+}
+
+@main
+struct PeakFitStudioApp: App {
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+                .frame(minWidth: 1180, minHeight: 760)
+        }
+        .windowStyle(.titleBar)
+    }
+}
+
+struct ContentView: View {
+    @StateObject private var store = PeakFitStore()
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
+            VStack(spacing: 10) {
+                header
+                SpectrumPlot(dataset: store.activeDataset, fit: store.activeFit)
+                    .frame(minHeight: 360)
+                ResidualPlot(fit: store.activeFit)
+                    .frame(height: 150)
+                ReportPreview(fit: store.activeFit)
+                    .frame(height: 190)
+            }
+            .padding()
+            Divider()
+            results
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            VStack(alignment: .leading) {
+                Text("Spectrum Fit").font(.title2.bold())
+                Text(store.status).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("Import") { store.importFiles() }
+            Button("Example Data") { store.loadExample() }
+            Button("Fit All") { store.fitAll() }.buttonStyle(.borderedProminent)
+            Button("Export CSV") { store.exportCSV() }
+        }
+    }
+
+    private var sidebar: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                GroupBox("Data") {
+                    VStack(alignment: .leading) {
+                        Picker("Active dataset", selection: Binding(get: {
+                            store.activeDatasetID ?? store.datasets.first?.id
+                        }, set: { store.activeDatasetID = $0 })) {
+                            ForEach(store.datasets) { dataset in
+                                Text("\(dataset.name) (\(dataset.data.count) pts)").tag(Optional(dataset.id))
+                            }
+                        }
+                        TextEditor(text: $store.rawText)
+                            .font(.system(.body, design: .monospaced))
+                            .frame(height: 220)
+                            .onChange(of: store.rawText) { _, _ in
+                                store.syncDatasets()
+                                store.clearFits()
+                            }
+                    }
+                }
+                GroupBox("Fit Range") {
+                    VStack {
+                        TextField("Min x", text: $store.rangeMin)
+                        TextField("Max x", text: $store.rangeMax)
+                        Button("Use Full Range") { store.useFullRange() }
+                    }
+                }
+                GroupBox("Model") {
+                    VStack {
+                        Picker("Peak shape", selection: $store.shape) {
+                            ForEach(PeakShape.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        Picker("Baseline", selection: $store.baseline) {
+                            ForEach(BaselineType.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        Stepper("Peaks: \(store.peakCount)", value: $store.peakCount, in: 1...6)
+                        Toggle("Group fit", isOn: $store.groupFit)
+                    }
+                }
+                GroupBox("Peak Constraints") {
+                    VStack(alignment: .leading) {
+                        Button("Seed from Data") { store.seedConstraints() }
+                        ForEach($store.constraints) { $constraint in
+                            HStack {
+                                TextField("Center", value: $constraint.center, format: .number)
+                                Toggle("Fixed", isOn: $constraint.fixed)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding()
+        }
+        .frame(width: 330)
+    }
+
+    private var results: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Fit Statistics").font(.headline)
+            if let fit = store.activeFit {
+                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
+                    stat("Points", "\(fit.stats.points)")
+                    stat("R2", format(fit.stats.r2, digits: 6))
+                    stat("RMSE", format(fit.stats.rmse, digits: 6))
+                    stat("Reduced chi2", format(fit.stats.reducedChi2, digits: 6))
+                    stat("Group fit", fit.model.groupFit ? "Enabled" : "Off")
+                }
+                Divider()
+                Text("Best-Fit Peaks").font(.headline)
+                Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 6) {
+                    GridRow {
+                        Text("#").bold()
+                        Text("Center").bold()
+                        Text("Width").bold()
+                        Text("Amp.").bold()
+                        Text("Frac. Area").bold()
+                    }
+                    ForEach(Array(fit.model.peaks.enumerated()), id: \.offset) { index, peak in
+                        GridRow {
+                            Text("P\(index + 1)")
+                            Text(format(peak.center, digits: 4))
+                            Text(format(peak.width, digits: 4))
+                            Text(format(peak.amplitude, digits: 4))
+                            Text(format(fractionalArea(peak: peak, fit: fit), digits: 6))
+                        }
+                    }
+                }
+            } else {
+                Text("No fit yet").foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding()
+        .frame(width: 340)
+    }
+
+    private func stat(_ name: String, _ value: String) -> some View {
+        GridRow {
+            Text(name).foregroundStyle(.secondary)
+            Text(value)
+        }
+    }
+}
+
+struct SpectrumPlot: View {
+    var dataset: Dataset?
+    var fit: FitResult?
+
+    var body: some View {
+        Canvas { context, size in
+            guard let data = dataset?.data, data.count > 1 else { return }
+            let fitRows = fit?.rows ?? []
+            let xMin = fit?.range.lowerBound ?? data.first!.x
+            let xMax = fit?.range.upperBound ?? data.last!.x
+            var yValues = data.map(\.y)
+            yValues.append(contentsOf: fitRows.map(\.fitted))
+            let yMin = yValues.min() ?? 0
+            let yMax = yValues.max() ?? 1
+            let bounds = PlotBounds(xMin: xMin, xMax: xMax, yMin: yMin, yMax: yMax, size: size)
+            drawGrid(context: &context, bounds: bounds)
+            drawLine(context: &context, bounds: bounds, points: data.map { ($0.x, $0.y) }, color: .primary, width: 1.4)
+            if !fitRows.isEmpty {
+                drawLine(context: &context, bounds: bounds, points: fitRows.map { ($0.x, $0.fitted) }, color: .teal, width: 2.2)
+            }
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct ResidualPlot: View {
+    var fit: FitResult?
+
+    var body: some View {
+        Canvas { context, size in
+            guard let fit, fit.rows.count > 1 else { return }
+            let maxAbs = max(fit.rows.map { abs($0.residual) }.max() ?? 1, 1)
+            let bounds = PlotBounds(xMin: fit.range.lowerBound, xMax: fit.range.upperBound, yMin: -maxAbs * 1.2, yMax: maxAbs * 1.2, size: size)
+            drawGrid(context: &context, bounds: bounds)
+            drawLine(context: &context, bounds: bounds, points: fit.rows.map { ($0.x, $0.residual) }, color: .red, width: 1.3)
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct ReportPreview: View {
+    var fit: FitResult?
+
+    var body: some View {
+        ScrollView {
+            if let fit {
+                Text(reportCSV(fit: fit, datasetName: "Active dataset").split(separator: "\n").prefix(26).joined(separator: "\n"))
+                    .font(.system(.caption, design: .monospaced))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+            } else {
+                Text("Fit results and fitted data will appear here.")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+            }
+        }
+        .background(Color(nsColor: .textBackgroundColor))
+        .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+struct PlotBounds {
+    let xMin: Double
+    let xMax: Double
+    let yMin: Double
+    let yMax: Double
+    let size: CGSize
+
+    private var left: Double { 50 }
+    private var right: Double { max(Double(size.width) - 16, left + 1) }
+    private var top: Double { 16 }
+    private var bottom: Double { max(Double(size.height) - 28, top + 1) }
+
+    func x(_ value: Double) -> Double {
+        left + ((value - xMin) / max(xMax - xMin, 1e-9)) * (right - left)
+    }
+
+    func y(_ value: Double) -> Double {
+        bottom - ((value - yMin) / max(yMax - yMin, 1e-9)) * (bottom - top)
+    }
+}
+
+func drawGrid(context: inout GraphicsContext, bounds: PlotBounds) {
+    var path = Path()
+    for i in 0...5 {
+        let x = bounds.x(bounds.xMin + (bounds.xMax - bounds.xMin) * Double(i) / 5)
+        path.move(to: CGPoint(x: x, y: 16))
+        path.addLine(to: CGPoint(x: x, y: bounds.size.height - 28))
+    }
+    for i in 0...4 {
+        let y = bounds.y(bounds.yMin + (bounds.yMax - bounds.yMin) * Double(i) / 4)
+        path.move(to: CGPoint(x: 50, y: y))
+        path.addLine(to: CGPoint(x: bounds.size.width - 16, y: y))
+    }
+    context.stroke(path, with: .color(.gray.opacity(0.25)), lineWidth: 1)
+}
+
+func drawLine(context: inout GraphicsContext, bounds: PlotBounds, points: [(Double, Double)], color: Color, width: Double) {
+    guard points.count > 1 else { return }
+    var path = Path()
+    path.move(to: CGPoint(x: bounds.x(points[0].0), y: bounds.y(points[0].1)))
+    for point in points.dropFirst() {
+        path.addLine(to: CGPoint(x: bounds.x(point.0), y: bounds.y(point.1)))
+    }
+    context.stroke(path, with: .color(color), lineWidth: width)
+}
+
+struct FlatMeta {
+    let type: String
+    let dataset: Int
+    let peak: Int
+    let key: String
+    let xSpan: Double
+}
+
+func flatten(model: FitModel) -> (vector: [Double], meta: [FlatMeta]) {
+    var vector: [Double] = []
+    var meta: [FlatMeta] = []
+    if model.baseline != .none {
+        vector.append(model.c0)
+        meta.append(FlatMeta(type: "baseline", dataset: 0, peak: -1, key: "c0", xSpan: model.xSpan))
+    }
+    if model.baseline == .linear {
+        vector.append(model.c1)
+        meta.append(FlatMeta(type: "baseline", dataset: 0, peak: -1, key: "c1", xSpan: model.xSpan))
+    }
+    for (index, peak) in model.peaks.enumerated() {
+        vector.append(peak.amplitude)
+        meta.append(FlatMeta(type: "peak", dataset: 0, peak: index, key: "amplitude", xSpan: model.xSpan))
+        if !peak.fixedCenter {
+            vector.append(peak.center)
+            meta.append(FlatMeta(type: "peak", dataset: 0, peak: index, key: "center", xSpan: model.xSpan))
+        }
+        vector.append(peak.width)
+        meta.append(FlatMeta(type: "peak", dataset: 0, peak: index, key: "width", xSpan: model.xSpan))
+    }
+    return (vector, meta)
+}
+
+func apply(vector: [Double], meta: [FlatMeta], to model: FitModel) -> FitModel {
+    var next = model
+    for (index, item) in meta.enumerated() {
+        let value = vector[index]
+        if item.type == "baseline", item.key == "c0" { next.c0 = value }
+        if item.type == "baseline", item.key == "c1" { next.c1 = value }
+        if item.type == "peak", item.key == "amplitude" { next.peaks[item.peak].amplitude = max(value, 0) }
+        if item.type == "peak", item.key == "center" { next.peaks[item.peak].center = value }
+        if item.type == "peak", item.key == "width" { next.peaks[item.peak].width = max(value, next.xSpan / 10000) }
+    }
+    next.peaks.sort { $0.center < $1.center }
+    return next
+}
+
+func flattenGroup(models: [FitModel]) -> (vector: [Double], meta: [FlatMeta]) {
+    var vector: [Double] = []
+    var meta: [FlatMeta] = []
+    for (index, peak) in models[0].peaks.enumerated() where !peak.fixedCenter {
+        vector.append(peak.center)
+        meta.append(FlatMeta(type: "sharedCenter", dataset: -1, peak: index, key: "center", xSpan: models[0].xSpan))
+    }
+    for (datasetIndex, model) in models.enumerated() {
+        let flattened = flatten(model: model)
+        for itemIndex in flattened.vector.indices {
+            let item = flattened.meta[itemIndex]
+            if item.key == "center" { continue }
+            vector.append(flattened.vector[itemIndex])
+            meta.append(FlatMeta(type: item.type, dataset: datasetIndex, peak: item.peak, key: item.key, xSpan: item.xSpan))
+        }
+    }
+    return (vector, meta)
+}
+
+func applyGroup(vector: [Double], meta: [FlatMeta], to models: [FitModel]) -> [FitModel] {
+    var next = models
+    var centers = next[0].peaks.map(\.center)
+    for (index, item) in meta.enumerated() {
+        let value = vector[index]
+        if item.type == "sharedCenter" {
+            centers[item.peak] = value
+        } else if item.type == "baseline", item.key == "c0" {
+            next[item.dataset].c0 = value
+        } else if item.type == "baseline", item.key == "c1" {
+            next[item.dataset].c1 = value
+        } else if item.type == "peak", item.key == "amplitude" {
+            next[item.dataset].peaks[item.peak].amplitude = max(value, 0)
+        } else if item.type == "peak", item.key == "width" {
+            next[item.dataset].peaks[item.peak].width = max(value, next[item.dataset].xSpan / 10000)
+        }
+    }
+    for index in next.indices {
+        for peakIndex in next[index].peaks.indices {
+            next[index].peaks[peakIndex].center = centers[peakIndex]
+        }
+        next[index].groupFit = true
+    }
+    return next
+}
+
+func step(for item: FlatMeta, model: FitModel) -> Double {
+    if item.key == "center" { return model.xSpan / 18 }
+    if item.key == "width" { return model.xSpan / 20 }
+    if item.key == "c1" { return max((model.yMax - model.yMin) / model.xSpan / 3, 0.01) }
+    return max((model.yMax - model.yMin) / 3, 1)
+}
+
+func groupStep(for item: FlatMeta, models: [FitModel]) -> Double {
+    let model = item.dataset >= 0 ? models[item.dataset] : models[0]
+    return step(for: item, model: model)
+}
+
+func sse(data: [DataPoint], model: FitModel) -> Double {
+    data.reduce(0) { sum, point in
+        let fitted = baselineAt(x: point.x, model: model) + model.peaks.map { peakValue(x: point.x, peak: $0, shape: model.shape) }.reduce(0, +)
+        return sum + pow(point.y - fitted, 2)
+    }
+}
+
+func groupSSE(inputs: [[DataPoint]], models: [FitModel]) -> Double {
+    inputs.indices.reduce(0) { $0 + sse(data: inputs[$1], model: models[$1]) }
+}
+
+func estimateInitialPeaks(data: [DataPoint], count: Int) -> [Peak] {
+    guard let first = data.first, let last = data.last else { return [] }
+    let yMin = data.map(\.y).min() ?? 0
+    let yMax = data.map(\.y).max() ?? 1
+    let span = max(last.x - first.x, 1e-9)
+    var candidates: [DataPoint] = []
+    for index in 1..<(data.count - 1) where data[index].y >= data[index - 1].y && data[index].y >= data[index + 1].y {
+        candidates.append(data[index])
+    }
+    candidates.sort { $0.y > $1.y }
+    var peaks: [Peak] = []
+    let minGap = span / Double(count * 3 + 1)
+    for candidate in candidates where peaks.allSatisfy({ abs($0.center - candidate.x) > minGap }) {
+        peaks.append(Peak(amplitude: max(candidate.y - yMin, (yMax - yMin) / 4), center: candidate.x, width: span / Double(count * 8 + 4), fixedCenter: false))
+        if peaks.count == count { break }
+    }
+    while peaks.count < count {
+        let fraction = Double(peaks.count + 1) / Double(count + 1)
+        peaks.append(Peak(amplitude: max((yMax - yMin) / 2, 1), center: first.x + span * fraction, width: span / Double(count * 8 + 4), fixedCenter: false))
+    }
+    return peaks.sorted { $0.center < $1.center }
+}
+
+func peakValue(x: Double, peak: Peak, shape: PeakShape) -> Double {
+    let z = (x - peak.center) / max(peak.width, 1e-9)
+    switch shape {
+    case .lorentzian:
+        return peak.amplitude / (1 + z * z)
+    case .pseudoVoigt:
+        return peak.amplitude * (0.5 * exp(-0.5 * z * z) + 0.5 / (1 + z * z))
+    case .gaussian:
+        return peak.amplitude * exp(-0.5 * z * z)
+    }
+}
+
+func baselineAt(x: Double, model: FitModel) -> Double {
+    switch model.baseline {
+    case .constant: return model.c0
+    case .linear: return model.c0 + model.c1 * (x - model.x0)
+    case .none: return 0
+    }
+}
+
+func peakArea(peak: Peak, shape: PeakShape) -> Double {
+    switch shape {
+    case .lorentzian:
+        return .pi * peak.amplitude * peak.width
+    case .pseudoVoigt:
+        return 0.5 * peak.amplitude * peak.width * sqrt(2 * .pi) + 0.5 * .pi * peak.amplitude * peak.width
+    case .gaussian:
+        return peak.amplitude * peak.width * sqrt(2 * .pi)
+    }
+}
+
+func fractionalArea(peak: Peak, fit: FitResult) -> Double {
+    let total = fit.model.peaks.map { peakArea(peak: $0, shape: fit.model.shape) }.reduce(0, +)
+    return abs(total) < 1e-12 ? 0 : peakArea(peak: peak, shape: fit.model.shape) / total
+}
+
+func parseDatasets(_ text: String) -> [Dataset] {
+    var datasets: [Dataset] = []
+    var name = ""
+    var lines: [String] = []
+    func flush() {
+        let data = parseData(lines.joined(separator: "\n"))
+        if !data.isEmpty {
+            datasets.append(Dataset(name: name.isEmpty ? "Dataset \(datasets.count + 1)" : name, data: data, fit: nil))
+        }
+        name = ""
+        lines = []
+    }
+    for line in text.components(separatedBy: .newlines) {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            flush()
+        } else if trimmed.hasPrefix("#") {
+            flush()
+            name = String(trimmed.drop { $0 == "#" || $0 == " " })
+        } else {
+            lines.append(line)
+        }
+    }
+    flush()
+    return datasets
+}
+
+func parseData(_ text: String) -> [DataPoint] {
+    text.components(separatedBy: .newlines).compactMap { line in
+        let parts = line.replacingOccurrences(of: ",", with: " ").split(separator: " ").compactMap { Double($0) }
+        return parts.count >= 2 ? DataPoint(x: parts[0], y: parts[1]) : nil
+    }.sorted { $0.x < $1.x }
+}
+
+func exampleDataset(name: String, shift: Double, scale: Double, offset: Double) -> String {
+    var rows = ["# \(name)"]
+    for i in 0...360 {
+        let x = 20 + Double(i) / 360 * 80
+        let baseline = 18 + offset + 0.08 * (x - 60)
+        let y = baseline
+            + 145 * scale * exp(-0.5 * pow((x - 48.2 - shift) / 2.6, 2))
+            + 88 * scale * exp(-0.5 * pow((x - 62.7 - shift * 0.6) / 4.1, 2))
+            + 44 * scale / (1 + pow((x - 78.5 + shift * 0.4) / 2.2, 2))
+            + 3.5 * sin(x * 0.9) + 2.2 * sin(x * 2.7)
+        rows.append("\(format(x, digits: 5)), \(format(y, digits: 5))")
+    }
+    return rows.joined(separator: "\n")
+}
+
+func reportCSV(fit: FitResult, datasetName: String) -> String {
+    var rows: [String] = [
+        "# dataset: \(datasetName)",
+        "# fitting_model.peak_shape: \(fit.model.shape.rawValue)",
+        "# fitting_model.baseline: \(fit.model.baseline.rawValue)",
+        "# fitting_model.group_fit: \(fit.model.groupFit)",
+        "# fitting_model.range_min: \(format(fit.range.lowerBound, digits: 10))",
+        "# fitting_model.range_max: \(format(fit.range.upperBound, digits: 10))",
+        "# statistics.r2: \(format(fit.stats.r2, digits: 10))",
+        "# statistics.rmse: \(format(fit.stats.rmse, digits: 10))",
+        "# best_fit_peaks",
+        "# peak,center,width,amplitude,area,fractional_area,fixed_center"
+    ]
+    for (index, peak) in fit.model.peaks.enumerated() {
+        rows.append("# P\(index + 1),\(format(peak.center, digits: 10)),\(format(peak.width, digits: 10)),\(format(peak.amplitude, digits: 10)),\(format(peakArea(peak: peak, shape: fit.model.shape), digits: 10)),\(format(fractionalArea(peak: peak, fit: fit), digits: 10)),\(peak.fixedCenter)")
+    }
+    var headers = ["x", "y_observed", "y_fit", "residual"]
+    headers.append(contentsOf: fit.model.peaks.indices.map { "component_P\($0 + 1)" })
+    rows.append("")
+    rows.append(headers.joined(separator: ","))
+    for row in fit.rows {
+        var values = [row.x, row.observed, row.fitted, row.residual].map { format($0, digits: 10) }
+        values.append(contentsOf: row.components.map { format($0, digits: 10) })
+        rows.append(values.joined(separator: ","))
+    }
+    return rows.joined(separator: "\n")
+}
+
+func safeName(_ value: String) -> String {
+    let base = value.replacingOccurrences(of: "\\.[^.]+$", with: "", options: .regularExpression)
+    let safe = base.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: "_", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+    return safe.isEmpty ? "dataset" : safe
+}
+
+func format(_ value: Double, digits: Int) -> String {
+    if !value.isFinite { return "" }
+    if abs(value) >= 10000 || (abs(value) > 0 && abs(value) < 0.001) {
+        return String(format: "%.\(min(digits, 6))e", value)
+    }
+    return String(format: "%.\(digits)f", value).replacingOccurrences(of: "0+$", with: "", options: .regularExpression).replacingOccurrences(of: "\\.$", with: "", options: .regularExpression)
+}
