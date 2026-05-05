@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import UniformTypeIdentifiers
 
 struct DataPoint: Identifiable {
     let id = UUID()
@@ -122,10 +123,10 @@ final class PeakFitStore: ObservableObject {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.commaSeparatedText, .plainText, .data]
+        panel.allowedContentTypes = [.text, .commaSeparatedText]
         if panel.runModal() == .OK {
             let blocks = panel.urls.compactMap { url -> String? in
-                guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+                guard let text = readTextFile(url) else { return nil }
                 return "# \(url.lastPathComponent)\n\(text)"
             }
             rawText = blocks.joined(separator: "\n\n")
@@ -233,6 +234,16 @@ final class PeakFitStore: ObservableObject {
         guard let min = Double(rangeMin), let max = Double(rangeMax), min < max else { return dataset.data }
         let selected = dataset.data.filter { $0.x >= min && $0.x <= max }
         return selected.isEmpty ? dataset.data : selected
+    }
+
+    private func readTextFile(_ url: URL) -> String? {
+        let encodings: [String.Encoding] = [.utf8, .utf16, .utf16LittleEndian, .utf16BigEndian, .windowsCP1252, .isoLatin1]
+        for encoding in encodings {
+            if let text = try? String(contentsOf: url, encoding: encoding) {
+                return text
+            }
+        }
+        return nil
     }
 
     private func fitModel(data: [DataPoint]) -> FitResult {
