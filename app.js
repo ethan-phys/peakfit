@@ -12,6 +12,7 @@ const els = {
   dataInput: document.getElementById("dataInput"),
   datasetSelect: document.getElementById("datasetSelect"),
   fileInput: document.getElementById("fileInput"),
+  importBtn: document.getElementById("importBtn"),
   exampleBtn: document.getElementById("exampleBtn"),
   fitBtn: document.getElementById("fitBtn"),
   exportBtn: document.getElementById("exportBtn"),
@@ -1185,6 +1186,7 @@ function escapeHtml(value) {
 }
 
 els.exampleBtn.addEventListener("click", loadExample);
+els.importBtn.addEventListener("click", () => els.fileInput.click());
 els.fitBtn.addEventListener("click", handleFit);
 els.exportBtn.addEventListener("click", () => els.downloadHtmlBtn.click());
 els.useFullRangeBtn.addEventListener("click", useFullRange);

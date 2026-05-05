@@ -33,8 +33,10 @@ textarea {
   font: inherit;
 }
 
-button,
-.file-button {
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   min-height: 34px;
   border: 1px solid var(--line-strong);
   border-radius: 7px;
@@ -46,8 +48,7 @@ button,
   cursor: pointer;
 }
 
-button:hover,
-.file-button:hover {
+button:hover {
   border-color: var(--primary);
   color: var(--primary-dark);
 }
@@ -113,7 +114,23 @@ button.secondary {
   gap: 9px;
 }
 
-.file-button input {
+.top-actions > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  height: 34px;
+  min-height: 34px;
+  margin: 0;
+  padding: 0 11px;
+  font-size: 13px;
+  font-weight: 650;
+  line-height: 1;
+  vertical-align: middle;
+  width: auto;
+}
+
+.file-input {
   display: none;
 }
 
