@@ -14,16 +14,18 @@ Then visit `http://127.0.0.1:5173/`.
 
 ## Features
 
-- Paste or import two-column spectrum data (`x`, intensity).
+- Paste or import one or more two-column spectrum datasets (`x`, intensity).
+- Separate pasted datasets with blank lines or `# dataset name` headers.
+- Import multiple `.csv`, `.txt`, or `.dat` files at once.
 - Choose a fitting range.
 - Select Gaussian, Lorentzian, or pseudo-Voigt peak shapes.
 - Use constant, linear, or no baseline.
-- Fit 1-6 peaks.
+- Fit 1-6 peaks across all loaded datasets in one run.
 - Seed center guesses from data.
 - Fix peak centers while fitting width and amplitude.
 - View measured data, full fitted curve, peak components, and residuals.
-- Export JSON, CSV fitted data, or a standalone HTML report.
+- Export JSON, CSV, or a standalone HTML report for all fitted datasets.
 
 ## Report Contents
 
-Exports include fit statistics, best-fit peak centers, widths, amplitudes, areas, fixed-center flags, and fitted data with residuals and component values.
+Exports include each dataset name, fitting model, fit statistics, best-fit peak centers, widths, amplitudes, areas, fixed-center flags, and fitted data with residuals and component values.

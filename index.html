@@ -15,11 +15,11 @@
         </div>
         <div class="top-actions">
           <label class="file-button">
-            <input id="fileInput" type="file" accept=".csv,.txt,.dat" />
+            <input id="fileInput" type="file" accept=".csv,.txt,.dat" multiple />
             Import
           </label>
           <button id="exampleBtn" type="button">Example Data</button>
-          <button id="fitBtn" type="button" class="primary">Fit Spectrum</button>
+          <button id="fitBtn" type="button" class="primary">Fit All</button>
           <button id="exportBtn" type="button">Export Report</button>
         </div>
       </header>
@@ -29,10 +29,14 @@
           <section class="panel">
             <h2>Data</h2>
             <label>
+              Active dataset
+              <select id="datasetSelect"></select>
+            </label>
+            <label>
               Spectrum lines
               <textarea id="dataInput" spellcheck="false"></textarea>
             </label>
-            <p class="hint">Paste two columns: x and intensity. CSV, tab, or whitespace separated.</p>
+            <p class="hint">Paste two columns: x and intensity. Separate datasets with blank lines or # dataset names.</p>
           </section>
 
           <section class="panel">

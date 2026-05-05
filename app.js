@@ -1,6 +1,8 @@
 "use strict";
 
 const state = {
+  datasets: [],
+  activeDatasetIndex: 0,
   data: [],
   fit: null,
   activeTab: "summary",
@@ -8,6 +10,7 @@ const state = {
 
 const els = {
   dataInput: document.getElementById("dataInput"),
+  datasetSelect: document.getElementById("datasetSelect"),
   fileInput: document.getElementById("fileInput"),
   exampleBtn: document.getElementById("exampleBtn"),
   fitBtn: document.getElementById("fitBtn"),
@@ -33,15 +36,21 @@ const els = {
 };
 
 function generateExampleData() {
-  const rows = [];
+  const sampleA = generateExampleDataset({ label: "Sample A", xShift: 0, scale: 1, baselineOffset: 0 });
+  const sampleB = generateExampleDataset({ label: "Sample B", xShift: 1.4, scale: 0.82, baselineOffset: 7 });
+  return [sampleA, sampleB].join("\n\n");
+}
+
+function generateExampleDataset({ label, xShift, scale, baselineOffset }) {
+  const rows = [`# ${label}`];
   for (let i = 0; i <= 360; i += 1) {
     const x = 20 + (i / 360) * 80;
-    const baseline = 18 + 0.08 * (x - 60);
+    const baseline = 18 + baselineOffset + 0.08 * (x - 60);
     const y =
       baseline +
-      145 * gaussian(x, 48.2, 2.6) +
-      88 * gaussian(x, 62.7, 4.1) +
-      44 * lorentzian(x, 78.5, 2.2) +
+      145 * scale * gaussian(x, 48.2 + xShift, 2.6) +
+      88 * scale * gaussian(x, 62.7 + xShift * 0.6, 4.1) +
+      44 * scale * lorentzian(x, 78.5 - xShift * 0.4, 2.2) +
       3.5 * Math.sin(x * 0.9) +
       2.2 * Math.sin(x * 2.7);
     rows.push(`${format(x, 5)}, ${format(y, 5)}`);
@@ -84,6 +93,70 @@ function parseData(text) {
   return rows;
 }
 
+function parseDatasets(text) {
+  const datasets = [];
+  let currentName = "";
+  let currentLines = [];
+
+  const flush = () => {
+    const data = parseData(currentLines.join("\n"));
+    if (data.length) {
+      datasets.push({
+        name: currentName || `Dataset ${datasets.length + 1}`,
+        data,
+        fit: null,
+      });
+    }
+    currentName = "";
+    currentLines = [];
+  };
+
+  text.split(/\r?\n/).forEach((line) => {
+    const trimmed = line.trim();
+    if (!trimmed) {
+      flush();
+      return;
+    }
+    if (trimmed.startsWith("#")) {
+      flush();
+      currentName = trimmed.replace(/^#+\s*/, "") || `Dataset ${datasets.length + 1}`;
+      return;
+    }
+    currentLines.push(line);
+  });
+  flush();
+  return datasets;
+}
+
+function activeDataset() {
+  return state.datasets[state.activeDatasetIndex] || { name: "Dataset 1", data: [], fit: null };
+}
+
+function syncActiveDataset() {
+  const dataset = activeDataset();
+  state.data = dataset.data;
+  state.fit = dataset.fit;
+}
+
+function clearFits() {
+  state.datasets.forEach((dataset) => {
+    dataset.fit = null;
+  });
+  state.fit = null;
+}
+
+function renderDatasetSelect() {
+  els.datasetSelect.innerHTML = "";
+  state.datasets.forEach((dataset, index) => {
+    const option = document.createElement("option");
+    option.value = String(index);
+    option.textContent = `${dataset.name} (${dataset.data.length} pts${dataset.fit ? ", fitted" : ""})`;
+    els.datasetSelect.appendChild(option);
+  });
+  els.datasetSelect.disabled = state.datasets.length <= 1;
+  els.datasetSelect.value = String(state.activeDatasetIndex);
+}
+
 function dataBounds(data) {
   if (!data.length) return null;
   return { min: data[0].x, max: data[data.length - 1].x };
@@ -95,9 +168,19 @@ function nearlyEqual(a, b) {
 
 function syncDataFromInput({ resetRange = false } = {}) {
   const previousBounds = dataBounds(state.data);
+  const previousName = activeDataset().name;
+  const previousByName = new Map(state.datasets.map((dataset) => [dataset.name, dataset]));
   const previousMin = Number(els.rangeMin.value);
   const previousMax = Number(els.rangeMax.value);
-  state.data = parseData(els.dataInput.value);
+  const nextDatasets = parseDatasets(els.dataInput.value);
+  nextDatasets.forEach((dataset) => {
+    dataset.fit = previousByName.get(dataset.name)?.fit || null;
+  });
+  state.datasets = nextDatasets;
+  const sameDatasetIndex = nextDatasets.findIndex((dataset) => dataset.name === previousName);
+  state.activeDatasetIndex = sameDatasetIndex >= 0 ? sameDatasetIndex : clamp(state.activeDatasetIndex, 0, Math.max(nextDatasets.length - 1, 0));
+  syncActiveDataset();
+  renderDatasetSelect();
   const nextBounds = dataBounds(state.data);
   if (!nextBounds) {
     if (resetRange) {
@@ -121,13 +204,17 @@ function syncDataFromInput({ resetRange = false } = {}) {
 
 function getFitRangeData() {
   syncDataFromInput();
+  return getDatasetFitRangeData(activeDataset());
+}
+
+function getDatasetFitRangeData(dataset) {
   const min = Number(els.rangeMin.value);
   const max = Number(els.rangeMax.value);
   if (!Number.isFinite(min) || !Number.isFinite(max) || min >= max) {
     throw new Error("Choose a valid fit range.");
   }
-  const selected = state.data.filter((p) => p.x >= min && p.x <= max);
-  if (selected.length < 8) throw new Error("Fit range needs at least 8 data points.");
+  const selected = dataset.data.filter((p) => p.x >= min && p.x <= max);
+  if (selected.length < 8) throw new Error(`${dataset.name} needs at least 8 points in the fit range.`);
   return selected;
 }
 
@@ -556,6 +643,7 @@ function baselineAt(x, model) {
 }
 
 function renderResults() {
+  const dataset = activeDataset();
   if (!state.fit) {
     els.statsList.innerHTML = `<dt>Status</dt><dd>Not fitted</dd>`;
     els.peaksTable.innerHTML = `<tr><td colspan="5">No fit yet</td></tr>`;
@@ -564,6 +652,8 @@ function renderResults() {
   }
   const stats = state.fit.stats;
   els.statsList.innerHTML = `
+    <dt>Dataset</dt><dd>${escapeHtml(dataset.name)}</dd>
+    <dt>Loaded datasets</dt><dd>${state.datasets.length}</dd>
     <dt>Points</dt><dd>${stats.points}</dd>
     <dt>Parameters</dt><dd>${stats.parameters}</dd>
     <dt>Degrees of freedom</dt><dd>${stats.dof}</dd>
@@ -598,6 +688,7 @@ function peakArea(peak, modelType) {
 }
 
 function renderReport() {
+  const dataset = activeDataset();
   if (!state.fit) {
     els.reportContent.innerHTML = "Fit results and fitted data will appear here.";
     return;
@@ -605,6 +696,7 @@ function renderReport() {
   if (state.activeTab === "summary") {
     const s = state.fit.stats;
     els.reportContent.innerHTML = `
+      <strong>Dataset:</strong> ${escapeHtml(dataset.name)} (${state.datasets.filter((item) => item.fit).length} of ${state.datasets.length} fitted)<br>
       <strong>Model:</strong> ${labelFor(els.modelType.value)} with ${state.fit.model.peaks.length} peak(s), ${labelFor(els.baselineType.value)} baseline<br>
       <strong>Equation:</strong> ${escapeHtml(modelFormula(state.fit.model))}<br>
       <strong>Range:</strong> ${format(state.fit.range.min, 6)} to ${format(state.fit.range.max, 6)}<br>
@@ -691,9 +783,10 @@ function fittedCsv(fit) {
   return lines.join("\n");
 }
 
-function reportCsv(fit) {
+function reportCsv(fit, datasetName = activeDataset().name) {
   const rows = [
     csvRow(["section", "field", "value"]),
+    csvRow(["dataset", "name", datasetName]),
     csvRow(["fitting_model", "peak_shape", fit.model.modelType]),
     csvRow(["fitting_model", "baseline", fit.model.baselineType]),
     csvRow(["fitting_model", "formula", modelFormula(fit.model)]),
@@ -730,6 +823,12 @@ function reportCsv(fit) {
   return rows.join("\n");
 }
 
+function reportAllCsv() {
+  return requireFits()
+    .map((dataset) => reportCsv(dataset.fit, dataset.name))
+    .join("\n\n");
+}
+
 function csvRow(values) {
   return values.map(csvCell).join(",");
 }
@@ -745,9 +844,15 @@ function requireFit() {
   return state.fit;
 }
 
-function exportPayload(fit = requireFit()) {
+function requireFits() {
+  const fitted = state.datasets.filter((dataset) => dataset.fit);
+  if (!fitted.length) throw new Error("Run a fit before exporting.");
+  return fitted;
+}
+
+function exportPayload(fit = requireFit(), datasetName = activeDataset().name) {
   return {
-    createdAt: new Date().toISOString(),
+    dataset: datasetName,
     model: {
       shape: fit.model.modelType,
       baseline: fit.model.baselineType,
@@ -773,8 +878,16 @@ function exportPayload(fit = requireFit()) {
   };
 }
 
-function htmlReport(fit) {
-  const payload = exportPayload(fit);
+function exportAllPayload() {
+  return {
+    createdAt: new Date().toISOString(),
+    datasetCount: requireFits().length,
+    datasets: requireFits().map((dataset) => exportPayload(dataset.fit, dataset.name)),
+  };
+}
+
+function htmlReport(fit, datasetName = activeDataset().name) {
+  const payload = exportPayload(fit, datasetName);
   const parameterRows = payload.bestFitParameters
     .map((param) => `<tr><td>${escapeHtml(param.name)}</td><td>${format(param.value, 10)}</td></tr>`)
     .join("");
@@ -789,7 +902,7 @@ function htmlReport(fit) {
 <style>body{font-family:Arial,sans-serif;margin:32px;color:#1e2a31}table{border-collapse:collapse;width:100%;margin:16px 0}td,th{border:1px solid #ccd6da;padding:7px;text-align:right}td:first-child,th:first-child{text-align:left}code{background:#eef3f4;padding:2px 5px}</style></head>
 <body>
 <h1>PeakFit Report</h1>
-<p><strong>Created:</strong> ${payload.createdAt}</p>
+<p><strong>Dataset:</strong> ${escapeHtml(payload.dataset)}</p>
 <h2>Fitting Model</h2>
 <p><strong>Peak shape:</strong> ${payload.model.shape}, <strong>Baseline:</strong> ${payload.model.baseline}, <strong>Range:</strong> ${format(fit.range.min, 8)} to ${format(fit.range.max, 8)}</p>
 <p><strong>Equation:</strong> <code>${escapeHtml(payload.model.formula)}</code></p>
@@ -805,6 +918,21 @@ function htmlReport(fit) {
 </body></html>`;
 }
 
+function htmlAllReport() {
+  const createdAt = new Date().toISOString();
+  const reports = requireFits()
+    .map((dataset) => htmlReport(dataset.fit, dataset.name).replace(/^<!doctype html>[\s\S]*?<body>|<\/body><\/html>$/g, ""))
+    .join("<hr>");
+  return `<!doctype html>
+<html><head><meta charset="utf-8"><title>PeakFit Report</title>
+<style>body{font-family:Arial,sans-serif;margin:32px;color:#1e2a31}table{border-collapse:collapse;width:100%;margin:16px 0}td,th{border:1px solid #ccd6da;padding:7px;text-align:right}td:first-child,th:first-child{text-align:left}code{background:#eef3f4;padding:2px 5px}hr{border:0;border-top:2px solid #ccd6da;margin:28px 0}</style></head>
+<body>
+<h1>PeakFit Multi-Dataset Report</h1>
+<p><strong>Created:</strong> ${createdAt}</p>
+${reports}
+</body></html>`;
+}
+
 function download(filename, content, type) {
   const blob = new Blob([content], { type });
   const url = URL.createObjectURL(blob);
@@ -817,12 +945,18 @@ function download(filename, content, type) {
 
 function handleFit() {
   try {
-    const data = getFitRangeData();
-    els.statusText.textContent = "Fitting spectrum...";
+    syncDataFromInput();
+    if (!state.datasets.length) throw new Error("Load at least one dataset before fitting.");
+    const fitInputs = state.datasets.map((dataset) => ({ dataset, data: getDatasetFitRangeData(dataset) }));
+    els.statusText.textContent = `Fitting ${fitInputs.length} dataset${fitInputs.length === 1 ? "" : "s"}...`;
     window.setTimeout(() => {
       try {
-        state.fit = fitModel(data);
-        els.statusText.textContent = `Fit complete: ${data.length} points, R² ${format(state.fit.stats.r2, 5)}.`;
+        fitInputs.forEach(({ dataset, data }) => {
+          dataset.fit = fitModel(data);
+        });
+        syncActiveDataset();
+        renderDatasetSelect();
+        els.statusText.textContent = `Fit complete: ${fitInputs.length} dataset${fitInputs.length === 1 ? "" : "s"}. Active R² ${format(state.fit.stats.r2, 5)}.`;
         drawAll();
       } catch (error) {
         els.statusText.textContent = error.message;
@@ -839,21 +973,21 @@ function useFullRange() {
   if (!state.data.length) return;
   els.rangeMin.value = format(state.data[0].x, 6);
   els.rangeMax.value = format(state.data[state.data.length - 1].x, 6);
-  state.fit = null;
+  clearFits();
   buildConstraintRows();
   drawAll();
 }
 
 function loadExample() {
   els.dataInput.value = generateExampleData();
-  state.fit = null;
+  clearFits();
   els.rangeMin.value = "";
   els.rangeMax.value = "";
   useFullRange();
   els.peakCount.value = "3";
   buildConstraintRows();
   drawAll();
-  els.statusText.textContent = "Example data loaded. Adjust the model or fit the spectrum.";
+  els.statusText.textContent = "Two example datasets loaded. Adjust the model or fit all datasets.";
 }
 
 function labelFor(value) {
@@ -891,40 +1025,49 @@ els.exportBtn.addEventListener("click", () => els.downloadHtmlBtn.click());
 els.useFullRangeBtn.addEventListener("click", useFullRange);
 els.peakCount.addEventListener("change", buildConstraintRows);
 els.seedPeaksBtn.addEventListener("click", buildConstraintRows);
+els.datasetSelect.addEventListener("change", () => {
+  state.activeDatasetIndex = Number(els.datasetSelect.value) || 0;
+  syncActiveDataset();
+  buildConstraintRows();
+  drawAll();
+});
 els.dataInput.addEventListener("input", () => {
-  state.fit = null;
   syncDataFromInput({ resetRange: "auto" });
+  clearFits();
   buildConstraintRows();
   drawAll();
 });
 els.rangeMin.addEventListener("change", () => {
-  state.fit = null;
+  clearFits();
   buildConstraintRows();
   drawAll();
 });
 els.rangeMax.addEventListener("change", () => {
-  state.fit = null;
+  clearFits();
   buildConstraintRows();
   drawAll();
 });
 els.modelType.addEventListener("change", () => {
-  state.fit = null;
+  clearFits();
   drawAll();
 });
 els.baselineType.addEventListener("change", () => {
-  state.fit = null;
+  clearFits();
   drawAll();
 });
 els.fileInput.addEventListener("change", async (event) => {
-  const file = event.target.files[0];
-  if (!file) return;
-  els.dataInput.value = await file.text();
-  state.fit = null;
+  const files = [...event.target.files];
+  if (!files.length) return;
+  const blocks = await Promise.all(
+    files.map(async (file) => `# ${file.name}\n${await file.text()}`),
+  );
+  els.dataInput.value = blocks.join("\n\n");
+  clearFits();
   els.rangeMin.value = "";
   els.rangeMax.value = "";
   useFullRange();
   buildConstraintRows();
-  els.statusText.textContent = `${file.name} imported.`;
+  els.statusText.textContent = `${files.length} file${files.length === 1 ? "" : "s"} imported.`;
 });
 els.tabs.forEach((tab) => {
   tab.addEventListener("click", () => {
@@ -936,21 +1079,21 @@ els.tabs.forEach((tab) => {
 });
 els.downloadJsonBtn.addEventListener("click", () => {
   try {
-    download("peakfit-report.json", JSON.stringify(exportPayload(), null, 2), "application/json");
+    download("peakfit-report.json", JSON.stringify(exportAllPayload(), null, 2), "application/json");
   } catch (error) {
     els.statusText.textContent = error.message;
   }
 });
 els.downloadCsvBtn.addEventListener("click", () => {
   try {
-    download("peakfit-report.csv", reportCsv(requireFit()), "text/csv");
+    download("peakfit-report.csv", reportAllCsv(), "text/csv");
   } catch (error) {
     els.statusText.textContent = error.message;
   }
 });
 els.downloadHtmlBtn.addEventListener("click", () => {
   try {
-    download("peakfit-report.html", htmlReport(requireFit()), "text/html");
+    download("peakfit-report.html", htmlAllReport(), "text/html");
   } catch (error) {
     els.statusText.textContent = error.message;
   }
