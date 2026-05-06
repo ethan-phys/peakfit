@@ -1,5 +1,5 @@
-import SwiftUI
 import AppKit
+import SwiftUI
 import UniformTypeIdentifiers
 
 struct DataPoint: Identifiable {
@@ -107,7 +107,8 @@ final class PeakFitStore: ObservableObject {
 
     var activeDataset: Dataset? {
         guard let activeDatasetID,
-              let dataset = datasets.first(where: { $0.id == activeDatasetID }) else {
+            let dataset = datasets.first(where: { $0.id == activeDatasetID })
+        else {
             return datasets.first
         }
         return dataset
@@ -118,8 +119,10 @@ final class PeakFitStore: ObservableObject {
     }
 
     func loadExample() {
-        rawText = [exampleDataset(name: "Sample A", shift: 0, scale: 1, offset: 0),
-                   exampleDataset(name: "Sample B", shift: 1.4, scale: 0.82, offset: 7)].joined(separator: "\n\n")
+        rawText = [
+            exampleDataset(name: "Sample A", shift: 0, scale: 1, offset: 0),
+            exampleDataset(name: "Sample B", shift: 1.4, scale: 0.82, offset: 7),
+        ].joined(separator: "\n\n")
         syncDatasets(resetRange: true)
         peakCount = 3
         seedConstraints()
@@ -147,17 +150,20 @@ final class PeakFitStore: ObservableObject {
         syncDatasets(resetRange: true)
         seedConstraints()
         if datasets.isEmpty {
-            status = "No two-column numeric data found in selected file\(fileCount == 1 ? "" : "s")."
+            status =
+                "No two-column numeric data found in selected file\(fileCount == 1 ? "" : "s")."
         } else {
             let points = datasets.map(\.data.count).reduce(0, +)
-            status = "\(datasets.count) dataset\(datasets.count == 1 ? "" : "s") imported from \(fileCount) file\(fileCount == 1 ? "" : "s") (\(points) points)."
+            status =
+                "\(datasets.count) dataset\(datasets.count == 1 ? "" : "s") imported from \(fileCount) file\(fileCount == 1 ? "" : "s") (\(points) points)."
         }
     }
 
     func loadDebugImportIfRequested() {
         let arguments = ProcessInfo.processInfo.arguments
         guard let flagIndex = arguments.firstIndex(of: "--import"),
-              arguments.indices.contains(flagIndex + 1) else { return }
+            arguments.indices.contains(flagIndex + 1)
+        else { return }
         let path = arguments[flagIndex + 1]
         let url = URL(fileURLWithPath: path)
         if let text = readTextFile(url) {
@@ -184,7 +190,8 @@ final class PeakFitStore: ObservableObject {
         if activeDatasetID == nil || !datasets.contains(where: { $0.id == activeDatasetID }) {
             activeDatasetID = datasets.first?.id
         }
-        if resetRange, let data = activeDataset?.data, let first = data.first, let last = data.last {
+        if resetRange, let data = activeDataset?.data, let first = data.first, let last = data.last
+        {
             rangeMin = format(first.x, digits: 6)
             rangeMax = format(last.x, digits: 6)
             displayRange = first.x...last.x
@@ -201,7 +208,9 @@ final class PeakFitStore: ObservableObject {
 
     func useFullRange() {
         syncDatasets()
-        guard let data = activeDataset?.data, let first = data.first, let last = data.last else { return }
+        guard let data = activeDataset?.data, let first = data.first, let last = data.last else {
+            return
+        }
         rangeMin = format(first.x, digits: 6)
         rangeMax = format(last.x, digits: 6)
         displayRange = first.x...last.x
@@ -215,13 +224,17 @@ final class PeakFitStore: ObservableObject {
             return
         }
         displayRange = range
-        status = "Display range applied: \(format(range.lowerBound, digits: 6)) to \(format(range.upperBound, digits: 6))."
+        status =
+            "Display range applied: \(format(range.lowerBound, digits: 6)) to \(format(range.upperBound, digits: 6))."
     }
 
     func seedConstraints() {
         guard let data = fitRangeData(for: activeDataset) ?? activeDataset?.data else { return }
         let seeds = estimateInitialPeaks(data: data, count: peakCount)
-        constraints = seeds.map { PeakConstraint(center: $0.center, width: $0.width, fixedCenter: false, fixedWidth: false) }
+        constraints = seeds.map {
+            PeakConstraint(
+                center: $0.center, width: $0.width, fixedCenter: false, fixedWidth: false)
+        }
     }
 
     func clearFits() {
@@ -234,7 +247,8 @@ final class PeakFitStore: ObservableObject {
         syncDatasets()
         let inputs = datasets.compactMap { dataset -> (Int, [DataPoint])? in
             guard let index = datasets.firstIndex(where: { $0.id == dataset.id }),
-                  let data = fitRangeData(for: dataset), data.count >= 8 else { return nil }
+                let data = fitRangeData(for: dataset), data.count >= 8
+            else { return nil }
             return (index, data)
         }
         guard !inputs.isEmpty else {
@@ -263,20 +277,25 @@ final class PeakFitStore: ObservableObject {
         }
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
-        panel.nameFieldStringValue = fitted.count == 1 ? "fit_\(safeName(fitted[0].name)).csv" : "fit_reports"
+        panel.nameFieldStringValue =
+            fitted.count == 1 ? "fit_\(safeName(fitted[0].name)).csv" : "fit_reports"
         if fitted.count == 1 {
             panel.allowedContentTypes = [.commaSeparatedText]
         }
         if panel.runModal() == .OK, let url = panel.url {
             do {
                 if fitted.count == 1, let fit = fitted[0].fit {
-                    try reportCSV(fit: fit, datasetName: fitted[0].name).write(to: url, atomically: true, encoding: .utf8)
+                    try reportCSV(fit: fit, datasetName: fitted[0].name).write(
+                        to: url, atomically: true, encoding: .utf8)
                 } else {
-                    try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+                    try FileManager.default.createDirectory(
+                        at: url, withIntermediateDirectories: true)
                     for dataset in fitted {
                         guard let fit = dataset.fit else { continue }
-                        let fileURL = url.appendingPathComponent("fit_\(safeName(dataset.name)).csv")
-                        try reportCSV(fit: fit, datasetName: dataset.name).write(to: fileURL, atomically: true, encoding: .utf8)
+                        let fileURL = url.appendingPathComponent(
+                            "fit_\(safeName(dataset.name)).csv")
+                        try reportCSV(fit: fit, datasetName: dataset.name).write(
+                            to: fileURL, atomically: true, encoding: .utf8)
                     }
                 }
                 status = "CSV export complete."
@@ -299,7 +318,9 @@ final class PeakFitStore: ObservableObject {
     }
 
     private func readTextFile(_ url: URL) -> String? {
-        let encodings: [String.Encoding] = [.utf8, .utf16, .utf16LittleEndian, .utf16BigEndian, .windowsCP1252, .isoLatin1]
+        let encodings: [String.Encoding] = [
+            .utf8, .utf16, .utf16LittleEndian, .utf16BigEndian, .windowsCP1252, .isoLatin1,
+        ]
         for encoding in encodings {
             if let text = try? String(contentsOf: url, encoding: encoding) {
                 return normalizedLineEndings(text)
@@ -398,14 +419,16 @@ final class PeakFitStore: ObservableObject {
             baseline: baseline,
             peaks: seeds.enumerated().map { index, seed in
                 let constraint = constraints[safe: index]
-                return Peak(amplitude: max(seed.amplitude, 1e-6),
-                            center: constraint?.center ?? seed.center,
-                            width: max(constraint?.width ?? seed.width, span / 200, 1e-6),
-                            fixedCenter: constraint?.fixedCenter ?? false,
-                            fixedWidth: constraint?.fixedWidth ?? false)
+                return Peak(
+                    amplitude: max(seed.amplitude, 1e-6),
+                    center: constraint?.center ?? seed.center,
+                    width: max(constraint?.width ?? seed.width, span / 200, 1e-6),
+                    fixedCenter: constraint?.fixedCenter ?? false,
+                    fixedWidth: constraint?.fixedWidth ?? false)
             },
             c0: baseline == .none ? 0 : yMin,
-            c1: baseline == .linear ? ((yValues.last ?? 0) - (yValues.first ?? 0)) / max(span, 1e-9) : 0,
+            c1: baseline == .linear
+                ? ((yValues.last ?? 0) - (yValues.first ?? 0)) / max(span, 1e-9) : 0,
             x0: data.first?.x ?? 0,
             yMin: yMin,
             yMax: yMax,
@@ -417,7 +440,9 @@ final class PeakFitStore: ObservableObject {
         let rows = data.map { point -> FitRow in
             let components = model.peaks.map { peakValue(x: point.x, peak: $0, shape: model.shape) }
             let fitted = baselineAt(x: point.x, model: model) + components.reduce(0, +)
-            return FitRow(x: point.x, observed: point.y, fitted: fitted, residual: point.y - fitted, components: components)
+            return FitRow(
+                x: point.x, observed: point.y, fitted: fitted, residual: point.y - fitted,
+                components: components)
         }
         let residuals = rows.map(\.residual)
         let yMean = data.map(\.y).reduce(0, +) / Double(max(data.count, 1))
@@ -425,15 +450,18 @@ final class PeakFitStore: ObservableObject {
         let total = data.map { pow($0.y - yMean, 2) }.reduce(0, +)
         let parameters = flatten(model: model).vector.count
         let dof = max(data.count - parameters, 1)
-        let stats = FitStats(points: data.count,
-                             parameters: parameters,
-                             dof: dof,
-                             sse: sse,
-                             rmse: sqrt(sse / Double(max(data.count, 1))),
-                             reducedChi2: sse / Double(dof),
-                             r2: total > 0 ? 1 - sse / total : 1,
-                             maxAbsResidual: residuals.map(abs).max() ?? 0)
-        return FitResult(model: model, rows: rows, stats: stats, range: (data.first!.x)...(data.last!.x), sharedCenters: model.groupFit ? model.peaks.map(\.center) : [])
+        let stats = FitStats(
+            points: data.count,
+            parameters: parameters,
+            dof: dof,
+            sse: sse,
+            rmse: sqrt(sse / Double(max(data.count, 1))),
+            reducedChi2: sse / Double(dof),
+            r2: total > 0 ? 1 - sse / total : 1,
+            maxAbsResidual: residuals.map(abs).max() ?? 0)
+        return FitResult(
+            model: model, rows: rows, stats: stats, range: (data.first!.x)...(data.last!.x),
+            sharedCenters: model.groupFit ? model.peaks.map(\.center) : [])
     }
 }
 
@@ -454,19 +482,26 @@ struct ContentView: View {
     var body: some View {
         HStack(spacing: 0) {
             sidebar
-            Divider()
+            Divider().opacity(0.45)
             VStack(spacing: 10) {
                 header
-                SpectrumPlot(dataset: store.activeDataset, fit: store.activeFit, visibleRange: store.displayRange)
-                    .frame(minHeight: 470)
-                ResidualPlot(fit: store.activeFit, visibleRange: store.displayRange)
-                    .frame(height: 150)
+                plotPanel(title: "Spectrum", subtitle: "Measured signal, total fit, and peak components") {
+                    SpectrumPlot(
+                        dataset: store.activeDataset, fit: store.activeFit,
+                        visibleRange: store.displayRange
+                    )
+                }
+                .frame(minHeight: 500)
+                plotPanel(title: "Residuals", subtitle: "Observed minus fitted intensity") {
+                    ResidualPlot(fit: store.activeFit, visibleRange: store.displayRange)
+                }
+                .frame(height: 190)
             }
-            .padding()
-            Divider()
+            .padding(18)
+            Divider().opacity(0.45)
             results
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(appBackgroundColor())
         .onAppear {
             store.loadDebugImportIfRequested()
         }
@@ -475,32 +510,61 @@ struct ContentView: View {
     private var header: some View {
         HStack {
             VStack(alignment: .leading) {
-                Text("Spectrum Fit").font(.title2.bold())
-                Text(store.status).foregroundStyle(.secondary)
+                Text("Spectrum Fit")
+                    .font(.system(size: 24, weight: .semibold, design: .rounded))
+                Text(store.status)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
             Spacer()
             Button("Import") { store.importFiles() }
             Button("Example Data") { store.loadExample() }
-            Button("Fit All") { store.fitAll() }.buttonStyle(.borderedProminent)
+            Button("Fit All") { store.fitAll() }
+                .buttonStyle(.borderedProminent)
             Button("Export CSV") { store.exportCSV() }
         }
-        .padding(.bottom, 4)
+        .controlSize(.large)
+        .padding(.bottom, 6)
+    }
+
+    private func plotPanel<Content: View>(
+        title: String, subtitle: String, @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.headline)
+                Text(subtitle)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            content()
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .panelSurface(padding: 12)
     }
 
     private var sidebar: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 14) {
                 GroupBox("Data") {
                     VStack(alignment: .leading) {
-                        Picker("Active dataset", selection: Binding(get: {
-                            if let id = store.activeDatasetID,
-                               store.datasets.contains(where: { $0.id == id }) {
-                                return id
-                            }
-                            return store.datasets.first?.id
-                        }, set: { store.selectDataset($0) })) {
+                        Picker(
+                            "Active dataset",
+                            selection: Binding(
+                                get: {
+                                    if let id = store.activeDatasetID,
+                                        store.datasets.contains(where: { $0.id == id })
+                                    {
+                                        return id
+                                    }
+                                    return store.datasets.first?.id
+                                }, set: { store.selectDataset($0) })
+                        ) {
                             ForEach(store.datasets) { dataset in
-                                Text("\(dataset.name) (\(dataset.data.count) pts)").tag(Optional(dataset.id))
+                                Text("\(dataset.name) (\(dataset.data.count) pts)").tag(
+                                    Optional(dataset.id))
                             }
                         }
                         TextEditor(text: $store.rawText)
@@ -559,12 +623,18 @@ struct ContentView: View {
                             ForEach(store.constraints.indices, id: \.self) { index in
                                 GridRow {
                                     Text("P\(index + 1)")
-                                    TextField("Center", value: $store.constraints[index].center, format: .number)
-                                        .frame(width: 74)
+                                    TextField(
+                                        "Center", value: $store.constraints[index].center,
+                                        format: .number
+                                    )
+                                    .frame(width: 74)
                                     Toggle("", isOn: $store.constraints[index].fixedCenter)
                                         .labelsHidden()
-                                    TextField("Width", value: $store.constraints[index].width, format: .number)
-                                        .frame(width: 66)
+                                    TextField(
+                                        "Width", value: $store.constraints[index].width,
+                                        format: .number
+                                    )
+                                    .frame(width: 66)
                                     Toggle("", isOn: $store.constraints[index].fixedWidth)
                                         .labelsHidden()
                                 }
@@ -575,53 +645,65 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding()
+            .padding(14)
         }
-        .background(Color(nsColor: .controlBackgroundColor))
-        .frame(width: 330)
+        .background(sidebarBackgroundColor())
+        .groupBoxStyle(PanelGroupBoxStyle())
+        .textFieldStyle(.roundedBorder)
+        .frame(width: 342)
     }
 
     private var results: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Fit Statistics").font(.headline)
-            if let fit = store.activeFit {
-                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
-                    stat("Points", "\(fit.stats.points)")
-                    stat("R2", format(fit.stats.r2, digits: 6))
-                    stat("RMSE", format(fit.stats.rmse, digits: 6))
-                    stat("Reduced chi2", format(fit.stats.reducedChi2, digits: 6))
-                    stat("Group fit", fit.model.groupFit ? "Enabled" : "Off")
-                }
-                Divider()
-                Text("Best-Fit Peaks").font(.headline)
-                Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 6) {
-                    GridRow {
-                        Text("#").bold()
-                        Text("Center").bold()
-                        Text("Width").bold()
-                        Text("Amp.").bold()
-                        Text("Frac. Area").bold()
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Fit Statistics").font(.headline)
+                    if let fit = store.activeFit {
+                        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
+                            stat("Points", "\(fit.stats.points)")
+                            stat("R2", format(fit.stats.r2, digits: 6))
+                            stat("RMSE", format(fit.stats.rmse, digits: 6))
+                            stat("Reduced chi2", format(fit.stats.reducedChi2, digits: 6))
+                            stat("Group fit", fit.model.groupFit ? "Enabled" : "Off")
+                        }
+                    } else {
+                        Text("No fit yet").foregroundStyle(.secondary)
                     }
-                    ForEach(Array(fit.model.peaks.enumerated()), id: \.offset) { index, peak in
-                        GridRow {
-                            Text("P\(index + 1)")
-                            Text(format(peak.center, digits: 4))
-                            Text(format(peak.width, digits: 4))
-                            Text(format(peak.amplitude, digits: 4))
-                            Text(format(fractionalArea(peak: peak, fit: fit), digits: 6))
+                }
+                .panelSurface()
+
+                if let fit = store.activeFit {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Best-Fit Peaks").font(.headline)
+                        Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 6) {
+                            GridRow {
+                                Text("#").bold()
+                                Text("Center").bold()
+                                Text("Width").bold()
+                                Text("Amp.").bold()
+                                Text("Frac. Area").bold()
+                            }
+                            ForEach(Array(fit.model.peaks.enumerated()), id: \.offset) { index, peak in
+                                GridRow {
+                                    Text("P\(index + 1)")
+                                    Text(format(peak.center, digits: 4))
+                                    Text(format(peak.width, digits: 4))
+                                    Text(format(peak.amplitude, digits: 4))
+                                    Text(format(fractionalArea(peak: peak, fit: fit), digits: 6))
+                                }
+                            }
                         }
                     }
+                    .panelSurface()
                 }
-            } else {
-                Text("No fit yet").foregroundStyle(.secondary)
+
+                AreaRatioComparison(datasets: store.datasets)
+                    .panelSurface()
             }
-            Divider()
-            AreaRatioComparison(datasets: store.datasets)
-            Spacer()
+            .padding(14)
         }
-        .padding()
-        .background(Color(nsColor: .controlBackgroundColor))
-        .frame(width: 340)
+        .background(sidebarBackgroundColor())
+        .frame(width: 356)
     }
 
     private func stat(_ name: String, _ value: String) -> some View {
@@ -630,6 +712,53 @@ struct ContentView: View {
             Text(value)
         }
     }
+}
+
+struct PanelGroupBoxStyle: GroupBoxStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            configuration.label
+                .font(.headline)
+                .foregroundStyle(.primary)
+            configuration.content
+        }
+        .panelSurface()
+    }
+}
+
+struct PanelSurface: ViewModifier {
+    var padding: Double = 12
+
+    func body(content: Content) -> some View {
+        content
+            .padding(padding)
+            .background(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(panelColor())
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .stroke(Color(nsColor: .separatorColor).opacity(0.35), lineWidth: 1)
+            )
+    }
+}
+
+extension View {
+    func panelSurface(padding: Double = 12) -> some View {
+        modifier(PanelSurface(padding: padding))
+    }
+}
+
+func appBackgroundColor() -> Color {
+    Color(nsColor: .windowBackgroundColor)
+}
+
+func sidebarBackgroundColor() -> Color {
+    Color(nsColor: .controlBackgroundColor)
+}
+
+func panelColor() -> Color {
+    Color(nsColor: .textBackgroundColor)
 }
 
 struct SpectrumPlot: View {
@@ -648,7 +777,8 @@ struct SpectrumPlot: View {
             var yValues = plottedData.map(\.y)
             yValues.append(contentsOf: plottedFitRows.map(\.fitted))
             for componentIndex in componentIndices(rows: plottedFitRows) {
-                yValues.append(contentsOf: plottedFitRows.compactMap { $0.components[safe: componentIndex] })
+                yValues.append(
+                    contentsOf: plottedFitRows.compactMap { $0.components[safe: componentIndex] })
             }
             if yValues.isEmpty {
                 yValues = data.map(\.y)
@@ -657,17 +787,26 @@ struct SpectrumPlot: View {
             let yMax = yValues.max() ?? 1
             let bounds = PlotBounds(xMin: xMin, xMax: xMax, yMin: yMin, yMax: yMax, size: size)
             drawAxes(context: &context, bounds: bounds, xLabel: "x", yLabel: "Intensity")
-            drawLine(context: &context, bounds: bounds, points: plottedData.map { ($0.x, $0.y) }, color: .primary, width: 1.4)
+            drawLine(
+                context: &context, bounds: bounds, points: plottedData.map { ($0.x, $0.y) },
+                color: dataCurveColor(), width: 1.15)
             if !plottedFitRows.isEmpty {
-                drawLine(context: &context, bounds: bounds, points: plottedFitRows.map { ($0.x, $0.fitted) }, color: .teal, width: 2.2)
                 for componentIndex in componentIndices(rows: plottedFitRows) {
                     let points = plottedFitRows.compactMap { row -> (Double, Double)? in
                         guard let value = row.components[safe: componentIndex] else { return nil }
                         return (row.x, value)
                     }
-                    drawLine(context: &context, bounds: bounds, points: points, color: peakColor(componentIndex), width: 1.5)
+                    drawLine(
+                        context: &context, bounds: bounds, points: points,
+                        color: peakColor(componentIndex).opacity(0.62), width: 1.25)
                 }
-                drawLegend(context: &context, bounds: bounds, peakCount: componentIndices(rows: plottedFitRows).count)
+                drawLine(
+                    context: &context, bounds: bounds,
+                    points: plottedFitRows.map { ($0.x, $0.fitted) }, color: fitCurveColor(),
+                    width: 2.5)
+                drawLegend(
+                    context: &context, bounds: bounds,
+                    peakCount: componentIndices(rows: plottedFitRows).count)
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
@@ -687,9 +826,12 @@ struct ResidualPlot: View {
             let rows = fit.rows.filter { $0.x >= xMin && $0.x <= xMax }
             let residuals = rows.isEmpty ? fit.rows.map(\.residual) : rows.map(\.residual)
             let maxAbs = max(residuals.map(abs).max() ?? 1, 1)
-            let bounds = PlotBounds(xMin: xMin, xMax: xMax, yMin: -maxAbs * 1.2, yMax: maxAbs * 1.2, size: size)
+            let bounds = PlotBounds(
+                xMin: xMin, xMax: xMax, yMin: -maxAbs * 1.2, yMax: maxAbs * 1.2, size: size)
             drawAxes(context: &context, bounds: bounds, xLabel: "x", yLabel: "Residual")
-            drawLine(context: &context, bounds: bounds, points: rows.map { ($0.x, $0.residual) }, color: .red, width: 1.3)
+            drawLine(
+                context: &context, bounds: bounds, points: rows.map { ($0.x, $0.residual) },
+                color: .red, width: 1.3)
         }
         .background(Color(nsColor: .textBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -702,10 +844,13 @@ struct ReportPreview: View {
     var body: some View {
         ScrollView {
             if let fit {
-                Text(reportCSV(fit: fit, datasetName: "Active dataset").split(separator: "\n").prefix(26).joined(separator: "\n"))
-                    .font(.system(.caption, design: .monospaced))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
+                Text(
+                    reportCSV(fit: fit, datasetName: "Active dataset").split(separator: "\n")
+                        .prefix(26).joined(separator: "\n")
+                )
+                .font(.system(.caption, design: .monospaced))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
             } else {
                 Text("Fit results and fitted data will appear here.")
                     .foregroundStyle(.secondary)
@@ -752,8 +897,11 @@ struct AreaRatioComparison: View {
                                         .frame(width: 120, alignment: .leading)
                                     ForEach(0..<peakColumns, id: \.self) { index in
                                         if let peak = fit.model.peaks[safe: index] {
-                                            Text(format(fractionalArea(peak: peak, fit: fit), digits: 5))
-                                                .frame(width: 58, alignment: .trailing)
+                                            Text(
+                                                format(
+                                                    fractionalArea(peak: peak, fit: fit), digits: 5)
+                                            )
+                                            .frame(width: 58, alignment: .trailing)
                                         } else {
                                             Text("-").frame(width: 58, alignment: .trailing)
                                         }
@@ -806,7 +954,8 @@ func drawAxes(context: inout GraphicsContext, bounds: PlotBounds, xLabel: String
         gridPath.addLine(to: CGPoint(x: x, y: bounds.bottom))
         axisPath.move(to: CGPoint(x: x, y: bounds.bottom))
         axisPath.addLine(to: CGPoint(x: x, y: bounds.bottom + 4))
-        context.draw(axisText(formatAxisTick(value)), at: CGPoint(x: x, y: bounds.bottom + 16), anchor: .top)
+        context.draw(
+            axisText(formatAxisTick(value)), at: CGPoint(x: x, y: bounds.bottom + 16), anchor: .top)
     }
     for value in yTicks {
         let y = bounds.y(value)
@@ -814,22 +963,30 @@ func drawAxes(context: inout GraphicsContext, bounds: PlotBounds, xLabel: String
         gridPath.addLine(to: CGPoint(x: bounds.right, y: y))
         axisPath.move(to: CGPoint(x: bounds.left - 4, y: y))
         axisPath.addLine(to: CGPoint(x: bounds.left, y: y))
-        context.draw(axisText(formatAxisTick(value)), at: CGPoint(x: bounds.left - 8, y: y), anchor: .trailing)
+        context.draw(
+            axisText(formatAxisTick(value)), at: CGPoint(x: bounds.left - 8, y: y),
+            anchor: .trailing)
     }
     context.stroke(gridPath, with: .color(.gray.opacity(0.22)), lineWidth: 1)
     context.stroke(axisPath, with: .color(.secondary), lineWidth: 1)
-    context.draw(axisText(xLabel), at: CGPoint(x: (bounds.left + bounds.right) / 2, y: Double(bounds.size.height) - 8), anchor: .bottom)
+    context.draw(
+        axisText(xLabel),
+        at: CGPoint(x: (bounds.left + bounds.right) / 2, y: Double(bounds.size.height) - 8),
+        anchor: .bottom)
     context.draw(axisText(yLabel), at: CGPoint(x: bounds.left, y: 6), anchor: .topLeading)
 }
 
 func drawLegend(context: inout GraphicsContext, bounds: PlotBounds, peakCount: Int) {
-    let entries: [(String, Color)] = [("Data", .primary), ("Fit", .teal)] + (0..<peakCount).map { ("P\($0 + 1)", peakColor($0)) }
+    let entries: [(String, Color)] =
+        [("Data", dataCurveColor()), ("Fit", fitCurveColor())]
+        + (0..<peakCount).map { ("P\($0 + 1)", peakColor($0).opacity(0.62)) }
     let rowHeight = 16.0
     let width = 86.0
     let height = Double(entries.count) * rowHeight + 10
     let x = bounds.right - width - 8
     let y = bounds.top + 8
-    let background = Path(roundedRect: CGRect(x: x, y: y, width: width, height: height), cornerRadius: 6)
+    let background = Path(
+        roundedRect: CGRect(x: x, y: y, width: width, height: height), cornerRadius: 6)
     context.fill(background, with: .color(Color(nsColor: .textBackgroundColor).opacity(0.86)))
     context.stroke(background, with: .color(.gray.opacity(0.28)), lineWidth: 1)
 
@@ -838,7 +995,7 @@ func drawLegend(context: inout GraphicsContext, bounds: PlotBounds, peakCount: I
         var swatch = Path()
         swatch.move(to: CGPoint(x: x + 9, y: rowY + 6))
         swatch.addLine(to: CGPoint(x: x + 28, y: rowY + 6))
-        context.stroke(swatch, with: .color(entry.1), lineWidth: entry.0 == "Fit" ? 2.2 : 1.6)
+        context.stroke(swatch, with: .color(entry.1), lineWidth: entry.0 == "Fit" ? 3.0 : 1.5)
         context.draw(axisText(entry.0), at: CGPoint(x: x + 34, y: rowY + 6), anchor: .leading)
     }
 }
@@ -851,6 +1008,14 @@ func componentIndices(rows: [FitRow]) -> [Int] {
 func peakColor(_ index: Int) -> Color {
     let colors: [Color] = [.orange, .purple, .blue, .pink, .green, .indigo]
     return colors[index % colors.count]
+}
+
+func dataCurveColor() -> Color {
+    Color(nsColor: .secondaryLabelColor)
+}
+
+func fitCurveColor() -> Color {
+    Color(nsColor: .systemRed)
 }
 
 func tickValues(min: Double, max: Double, count: Int) -> [Double] {
@@ -881,7 +1046,10 @@ func drawGrid(context: inout GraphicsContext, bounds: PlotBounds) {
     context.stroke(path, with: .color(.gray.opacity(0.25)), lineWidth: 1)
 }
 
-func drawLine(context: inout GraphicsContext, bounds: PlotBounds, points: [(Double, Double)], color: Color, width: Double) {
+func drawLine(
+    context: inout GraphicsContext, bounds: PlotBounds, points: [(Double, Double)], color: Color,
+    width: Double
+) {
     guard points.count > 1 else { return }
     var path = Path()
     path.move(to: CGPoint(x: bounds.x(points[0].0), y: bounds.y(points[0].1)))
@@ -912,14 +1080,17 @@ func flatten(model: FitModel) -> (vector: [Double], meta: [FlatMeta]) {
     }
     for (index, peak) in model.peaks.enumerated() {
         vector.append(peak.amplitude)
-        meta.append(FlatMeta(type: "peak", dataset: 0, peak: index, key: "amplitude", xSpan: model.xSpan))
+        meta.append(
+            FlatMeta(type: "peak", dataset: 0, peak: index, key: "amplitude", xSpan: model.xSpan))
         if !peak.fixedCenter {
             vector.append(peak.center)
-            meta.append(FlatMeta(type: "peak", dataset: 0, peak: index, key: "center", xSpan: model.xSpan))
+            meta.append(
+                FlatMeta(type: "peak", dataset: 0, peak: index, key: "center", xSpan: model.xSpan))
         }
         if !peak.fixedWidth {
             vector.append(peak.width)
-            meta.append(FlatMeta(type: "peak", dataset: 0, peak: index, key: "width", xSpan: model.xSpan))
+            meta.append(
+                FlatMeta(type: "peak", dataset: 0, peak: index, key: "width", xSpan: model.xSpan))
         }
     }
     return (vector, meta)
@@ -931,9 +1102,13 @@ func apply(vector: [Double], meta: [FlatMeta], to model: FitModel) -> FitModel {
         let value = vector[index]
         if item.type == "baseline", item.key == "c0" { next.c0 = value }
         if item.type == "baseline", item.key == "c1" { next.c1 = value }
-        if item.type == "peak", item.key == "amplitude" { next.peaks[item.peak].amplitude = max(value, 0) }
+        if item.type == "peak", item.key == "amplitude" {
+            next.peaks[item.peak].amplitude = max(value, 0)
+        }
         if item.type == "peak", item.key == "center" { next.peaks[item.peak].center = value }
-        if item.type == "peak", item.key == "width" { next.peaks[item.peak].width = max(value, next.xSpan / 10000) }
+        if item.type == "peak", item.key == "width" {
+            next.peaks[item.peak].width = max(value, next.xSpan / 10000)
+        }
     }
     next.peaks.sort { $0.center < $1.center }
     return next
@@ -944,7 +1119,10 @@ func flattenGroup(models: [FitModel]) -> (vector: [Double], meta: [FlatMeta]) {
     var meta: [FlatMeta] = []
     for (index, peak) in models[0].peaks.enumerated() where !peak.fixedCenter {
         vector.append(peak.center)
-        meta.append(FlatMeta(type: "sharedCenter", dataset: -1, peak: index, key: "center", xSpan: models[0].xSpan))
+        meta.append(
+            FlatMeta(
+                type: "sharedCenter", dataset: -1, peak: index, key: "center",
+                xSpan: models[0].xSpan))
     }
     for (datasetIndex, model) in models.enumerated() {
         let flattened = flatten(model: model)
@@ -952,7 +1130,10 @@ func flattenGroup(models: [FitModel]) -> (vector: [Double], meta: [FlatMeta]) {
             let item = flattened.meta[itemIndex]
             if item.key == "center" { continue }
             vector.append(flattened.vector[itemIndex])
-            meta.append(FlatMeta(type: item.type, dataset: datasetIndex, peak: item.peak, key: item.key, xSpan: item.xSpan))
+            meta.append(
+                FlatMeta(
+                    type: item.type, dataset: datasetIndex, peak: item.peak, key: item.key,
+                    xSpan: item.xSpan))
         }
     }
     return (vector, meta)
@@ -998,7 +1179,9 @@ func groupStep(for item: FlatMeta, models: [FitModel]) -> Double {
 
 func sse(data: [DataPoint], model: FitModel) -> Double {
     data.reduce(0) { sum, point in
-        let fitted = baselineAt(x: point.x, model: model) + model.peaks.map { peakValue(x: point.x, peak: $0, shape: model.shape) }.reduce(0, +)
+        let fitted =
+            baselineAt(x: point.x, model: model)
+            + model.peaks.map { peakValue(x: point.x, peak: $0, shape: model.shape) }.reduce(0, +)
         return sum + pow(point.y - fitted, 2)
     }
 }
@@ -1014,7 +1197,8 @@ func estimateInitialPeaks(data: [DataPoint], count: Int) -> [Peak] {
     let span = max(last.x - first.x, 1e-9)
     var candidates: [DataPoint] = []
     if data.count > 2 {
-        for index in 1..<(data.count - 1) where data[index].y >= data[index - 1].y && data[index].y >= data[index + 1].y {
+        for index in 1..<(data.count - 1)
+        where data[index].y >= data[index - 1].y && data[index].y >= data[index + 1].y {
             candidates.append(data[index])
         }
     }
@@ -1022,12 +1206,18 @@ func estimateInitialPeaks(data: [DataPoint], count: Int) -> [Peak] {
     var peaks: [Peak] = []
     let minGap = span / Double(count * 3 + 1)
     for candidate in candidates where peaks.allSatisfy({ abs($0.center - candidate.x) > minGap }) {
-        peaks.append(Peak(amplitude: max(candidate.y - yMin, (yMax - yMin) / 4), center: candidate.x, width: span / Double(count * 8 + 4), fixedCenter: false, fixedWidth: false))
+        peaks.append(
+            Peak(
+                amplitude: max(candidate.y - yMin, (yMax - yMin) / 4), center: candidate.x,
+                width: span / Double(count * 8 + 4), fixedCenter: false, fixedWidth: false))
         if peaks.count == count { break }
     }
     while peaks.count < count {
         let fraction = Double(peaks.count + 1) / Double(count + 1)
-        peaks.append(Peak(amplitude: max((yMax - yMin) / 2, 1), center: first.x + span * fraction, width: span / Double(count * 8 + 4), fixedCenter: false, fixedWidth: false))
+        peaks.append(
+            Peak(
+                amplitude: max((yMax - yMin) / 2, 1), center: first.x + span * fraction,
+                width: span / Double(count * 8 + 4), fixedCenter: false, fixedWidth: false))
     }
     return peaks.sorted { $0.center < $1.center }
 }
@@ -1057,7 +1247,8 @@ func peakArea(peak: Peak, shape: PeakShape) -> Double {
     case .lorentzian:
         return .pi * peak.amplitude * peak.width
     case .pseudoVoigt:
-        return 0.5 * peak.amplitude * peak.width * sqrt(2 * .pi) + 0.5 * .pi * peak.amplitude * peak.width
+        return 0.5 * peak.amplitude * peak.width * sqrt(2 * .pi) + 0.5 * .pi * peak.amplitude
+            * peak.width
     case .gaussian:
         return peak.amplitude * peak.width * sqrt(2 * .pi)
     }
@@ -1075,7 +1266,10 @@ func parseDatasets(_ text: String) -> [Dataset] {
     func flush() {
         let data = parseData(lines.joined(separator: "\n"))
         if !data.isEmpty {
-            datasets.append(Dataset(name: name.isEmpty ? "Dataset \(datasets.count + 1)" : name, data: data, fit: nil))
+            datasets.append(
+                Dataset(
+                    name: name.isEmpty ? "Dataset \(datasets.count + 1)" : name, data: data,
+                    fit: nil))
         }
         name = ""
         lines = []
@@ -1097,7 +1291,8 @@ func parseDatasets(_ text: String) -> [Dataset] {
 
 func parseData(_ text: String) -> [DataPoint] {
     text.components(separatedBy: .newlines).compactMap { line in
-        let normalized = line
+        let normalized =
+            line
             .replacingOccurrences(of: ",", with: " ")
             .replacingOccurrences(of: ";", with: " ")
         let parts = normalized.split(whereSeparator: \.isWhitespace).compactMap { Double($0) }
@@ -1116,7 +1311,7 @@ let importableTextTypes: [UTType] = [
     .commaSeparatedText,
     UTType(filenameExtension: "txt"),
     UTType(filenameExtension: "dat"),
-    UTType(filenameExtension: "csv")
+    UTType(filenameExtension: "csv"),
 ].compactMap { $0 }
 
 extension Collection {
@@ -1130,7 +1325,8 @@ func exampleDataset(name: String, shift: Double, scale: Double, offset: Double) 
     for i in 0...360 {
         let x = 20 + Double(i) / 360 * 80
         let baseline = 18 + offset + 0.08 * (x - 60)
-        let y = baseline
+        let y =
+            baseline
             + 145 * scale * exp(-0.5 * pow((x - 48.2 - shift) / 2.6, 2))
             + 88 * scale * exp(-0.5 * pow((x - 62.7 - shift * 0.6) / 4.1, 2))
             + 44 * scale / (1 + pow((x - 78.5 + shift * 0.4) / 2.2, 2))
@@ -1151,10 +1347,12 @@ func reportCSV(fit: FitResult, datasetName: String) -> String {
         "# statistics.r2: \(format(fit.stats.r2, digits: 10))",
         "# statistics.rmse: \(format(fit.stats.rmse, digits: 10))",
         "# best_fit_peaks",
-        "# peak,center,width,amplitude,area,fractional_area,fixed_center,fixed_width"
+        "# peak,center,width,amplitude,area,fractional_area,fixed_center,fixed_width",
     ]
     for (index, peak) in fit.model.peaks.enumerated() {
-        rows.append("# P\(index + 1),\(format(peak.center, digits: 10)),\(format(peak.width, digits: 10)),\(format(peak.amplitude, digits: 10)),\(format(peakArea(peak: peak, shape: fit.model.shape), digits: 10)),\(format(fractionalArea(peak: peak, fit: fit), digits: 10)),\(peak.fixedCenter),\(peak.fixedWidth)")
+        rows.append(
+            "# P\(index + 1),\(format(peak.center, digits: 10)),\(format(peak.width, digits: 10)),\(format(peak.amplitude, digits: 10)),\(format(peakArea(peak: peak, shape: fit.model.shape), digits: 10)),\(format(fractionalArea(peak: peak, fit: fit), digits: 10)),\(peak.fixedCenter),\(peak.fixedWidth)"
+        )
     }
     var headers = ["x", "y_observed", "y_fit", "residual"]
     headers.append(contentsOf: fit.model.peaks.indices.map { "component_P\($0 + 1)" })
@@ -1170,7 +1368,9 @@ func reportCSV(fit: FitResult, datasetName: String) -> String {
 
 func safeName(_ value: String) -> String {
     let base = value.replacingOccurrences(of: "\\.[^.]+$", with: "", options: .regularExpression)
-    let safe = base.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: "_", options: .regularExpression).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+    let safe = base.lowercased().replacingOccurrences(
+        of: "[^a-z0-9]+", with: "_", options: .regularExpression
+    ).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
     return safe.isEmpty ? "dataset" : safe
 }
 
@@ -1179,5 +1379,7 @@ func format(_ value: Double, digits: Int) -> String {
     if abs(value) >= 10000 || (abs(value) > 0 && abs(value) < 0.001) {
         return String(format: "%.\(min(digits, 6))e", value)
     }
-    return String(format: "%.\(digits)f", value).replacingOccurrences(of: "0+$", with: "", options: .regularExpression).replacingOccurrences(of: "\\.$", with: "", options: .regularExpression)
+    return String(format: "%.\(digits)f", value).replacingOccurrences(
+        of: "0+$", with: "", options: .regularExpression
+    ).replacingOccurrences(of: "\\.$", with: "", options: .regularExpression)
 }
