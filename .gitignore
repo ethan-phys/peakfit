@@ -1,4 +1,7 @@
 PeakFitSwift/build/
-PeakFitSwift/dist/
+PeakFitSwift/dist/*
+!PeakFitSwift/dist/
+!PeakFitSwift/dist/*.dmg
 .DS_Store
 PeakFitSwift/.DS_Store
+PeakFitSwift/dist/.DS_Store

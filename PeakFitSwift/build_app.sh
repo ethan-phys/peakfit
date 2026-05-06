@@ -7,13 +7,23 @@ APP_NAME="PeakFit Studio"
 BUILD_DIR="$ROOT_DIR/build"
 DIST_DIR="$ROOT_DIR/dist"
 APP_DIR="$DIST_DIR/$APP_NAME.app"
+DMG_PATH="$DIST_DIR/$APP_NAME.dmg"
 EXECUTABLE="PeakFitStudio"
 ICON_SVG="$ROOT_DIR/Resources/AppIcon.svg"
 ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"
 ICON_PNG="$BUILD_DIR/AppIcon-1024.png"
 ICON_FILE="$APP_DIR/Contents/Resources/AppIcon.icns"
+EXECUTABLE_BUILD_DIR="$BUILD_DIR/executables"
+MODULE_CACHE_DIR="$BUILD_DIR/ModuleCache"
+DMG_ROOT="$BUILD_DIR/dmg-root"
 
-mkdir -p "$BUILD_DIR" "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
+rm -rf "$APP_DIR" "$DMG_ROOT" "$EXECUTABLE_BUILD_DIR"
+mkdir -p \
+  "$BUILD_DIR" \
+  "$EXECUTABLE_BUILD_DIR" \
+  "$MODULE_CACHE_DIR" \
+  "$APP_DIR/Contents/MacOS" \
+  "$APP_DIR/Contents/Resources"
 
 if [[ -f "$ICON_SVG" ]]; then
   rm -rf "$ICONSET_DIR" "$ICON_PNG"
@@ -33,14 +43,26 @@ if [[ -f "$ICON_SVG" ]]; then
   iconutil -c icns "$ICONSET_DIR" -o "$ICON_FILE"
 fi
 
-xcrun swiftc \
-  -O \
-  -parse-as-library \
-  -target arm64-apple-macosx14.0 \
-  -framework SwiftUI \
-  -framework AppKit \
-  "$ROOT_DIR/Sources/PeakFitStudio/main.swift" \
-  -o "$APP_DIR/Contents/MacOS/$EXECUTABLE"
+build_arch() {
+  local arch="$1"
+  xcrun swiftc \
+    -O \
+    -parse-as-library \
+    -target "$arch-apple-macosx14.0" \
+    -module-cache-path "$MODULE_CACHE_DIR" \
+    -framework SwiftUI \
+    -framework AppKit \
+    "$ROOT_DIR/Sources/PeakFitStudio/main.swift" \
+    -o "$EXECUTABLE_BUILD_DIR/$EXECUTABLE-$arch"
+}
+
+build_arch arm64
+build_arch x86_64
+
+lipo -create \
+  "$EXECUTABLE_BUILD_DIR/$EXECUTABLE-arm64" \
+  "$EXECUTABLE_BUILD_DIR/$EXECUTABLE-x86_64" \
+  -output "$APP_DIR/Contents/MacOS/$EXECUTABLE"
 
 cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -73,4 +95,17 @@ cat > "$APP_DIR/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+codesign --force --deep --sign - "$APP_DIR" >/dev/null
+
+mkdir -p "$DMG_ROOT"
+ditto "$APP_DIR" "$DMG_ROOT/$APP_NAME.app"
+ln -s /Applications "$DMG_ROOT/Applications"
+hdiutil create \
+  -volname "$APP_NAME" \
+  -srcfolder "$DMG_ROOT" \
+  -ov \
+  -format UDZO \
+  "$DMG_PATH" >/dev/null
+
 echo "Built $APP_DIR"
+echo "Built $DMG_PATH"

@@ -12,6 +12,11 @@ cd PeakFitSwift
 open "dist/PeakFit Studio.app"
 ```
 
+The build also creates `PeakFitSwift/dist/PeakFit Studio.dmg`, a drag-to-Applications
+installer image for sharing with other Mac users. The app is ad-hoc signed and not
+notarized, so first launch on another Mac may require Control-clicking the app and
+choosing Open unless you sign/notarize it with an Apple Developer ID.
+
 The previous browser-based implementation is backed up in `backup_web_app/`.
 
 For the legacy web version, double-click `Open PeakFit.command`.
