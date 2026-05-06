@@ -9,7 +9,7 @@ struct DataPoint: Identifiable {
 }
 
 struct Dataset: Identifiable {
-    let id = UUID()
+    var id = UUID()
     var name: String
     var data: [DataPoint]
     var fit: FitResult?
@@ -102,7 +102,11 @@ final class PeakFitStore: ObservableObject {
     }
 
     var activeDataset: Dataset? {
-        datasets.first { $0.id == activeDatasetID } ?? datasets.first
+        guard let activeDatasetID,
+              let dataset = datasets.first(where: { $0.id == activeDatasetID }) else {
+            return datasets.first
+        }
+        return dataset
     }
 
     var activeFit: FitResult? {
@@ -123,24 +127,54 @@ final class PeakFitStore: ObservableObject {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = true
-        panel.allowedContentTypes = [.text, .commaSeparatedText]
+        panel.allowedContentTypes = importableTextTypes
+        panel.allowsOtherFileTypes = true
         if panel.runModal() == .OK {
             let blocks = panel.urls.compactMap { url -> String? in
                 guard let text = readTextFile(url) else { return nil }
                 return "# \(url.lastPathComponent)\n\(text)"
             }
-            rawText = blocks.joined(separator: "\n\n")
-            syncDatasets(resetRange: true)
-            seedConstraints()
-            status = "\(blocks.count) file\(blocks.count == 1 ? "" : "s") imported."
+            loadImportedText(blocks.joined(separator: "\n\n"), fileCount: blocks.count)
+        }
+    }
+
+    func loadImportedText(_ text: String, fileCount: Int) {
+        rawText = normalizedLineEndings(text)
+        syncDatasets(resetRange: true)
+        seedConstraints()
+        if datasets.isEmpty {
+            status = "No two-column numeric data found in selected file\(fileCount == 1 ? "" : "s")."
+        } else {
+            let points = datasets.map(\.data.count).reduce(0, +)
+            status = "\(datasets.count) dataset\(datasets.count == 1 ? "" : "s") imported from \(fileCount) file\(fileCount == 1 ? "" : "s") (\(points) points)."
+        }
+    }
+
+    func loadDebugImportIfRequested() {
+        let arguments = ProcessInfo.processInfo.arguments
+        guard let flagIndex = arguments.firstIndex(of: "--import"),
+              arguments.indices.contains(flagIndex + 1) else { return }
+        let path = arguments[flagIndex + 1]
+        let url = URL(fileURLWithPath: path)
+        if let text = readTextFile(url) {
+            loadImportedText("# \(url.lastPathComponent)\n\(text)", fileCount: 1)
+        } else {
+            status = "Import failed: could not read \(url.lastPathComponent)."
         }
     }
 
     func syncDatasets(resetRange: Bool = false) {
-        let previous = Dictionary(uniqueKeysWithValues: datasets.map { ($0.name, $0.fit) })
+        let previous = Dictionary(grouping: datasets, by: \.name)
+        var usedNames: [String: Int] = [:]
         var next = parseDatasets(rawText)
         for index in next.indices {
-            next[index].fit = previous[next[index].name] ?? nil
+            let name = next[index].name
+            let occurrence = usedNames[name, default: 0]
+            if let match = previous[name]?[safe: occurrence] {
+                next[index].id = match.id
+                next[index].fit = match.fit
+            }
+            usedNames[name] = occurrence + 1
         }
         datasets = next
         if activeDatasetID == nil || !datasets.contains(where: { $0.id == activeDatasetID }) {
@@ -150,6 +184,14 @@ final class PeakFitStore: ObservableObject {
             rangeMin = format(first.x, digits: 6)
             rangeMax = format(last.x, digits: 6)
         }
+    }
+
+    func selectDataset(_ id: Dataset.ID?) {
+        guard let id, datasets.contains(where: { $0.id == id }) else {
+            activeDatasetID = datasets.first?.id
+            return
+        }
+        activeDatasetID = id
     }
 
     func useFullRange() {
@@ -240,7 +282,7 @@ final class PeakFitStore: ObservableObject {
         let encodings: [String.Encoding] = [.utf8, .utf16, .utf16LittleEndian, .utf16BigEndian, .windowsCP1252, .isoLatin1]
         for encoding in encodings {
             if let text = try? String(contentsOf: url, encoding: encoding) {
-                return text
+                return normalizedLineEndings(text)
             }
         }
         return nil
@@ -404,6 +446,9 @@ struct ContentView: View {
             Divider()
             results
         }
+        .onAppear {
+            store.loadDebugImportIfRequested()
+        }
     }
 
     private var header: some View {
@@ -426,8 +471,12 @@ struct ContentView: View {
                 GroupBox("Data") {
                     VStack(alignment: .leading) {
                         Picker("Active dataset", selection: Binding(get: {
-                            store.activeDatasetID ?? store.datasets.first?.id
-                        }, set: { store.activeDatasetID = $0 })) {
+                            if let id = store.activeDatasetID,
+                               store.datasets.contains(where: { $0.id == id }) {
+                                return id
+                            }
+                            return store.datasets.first?.id
+                        }, set: { store.selectDataset($0) })) {
                             ForEach(store.datasets) { dataset in
                                 Text("\(dataset.name) (\(dataset.data.count) pts)").tag(Optional(dataset.id))
                             }
@@ -755,8 +804,10 @@ func estimateInitialPeaks(data: [DataPoint], count: Int) -> [Peak] {
     let yMax = data.map(\.y).max() ?? 1
     let span = max(last.x - first.x, 1e-9)
     var candidates: [DataPoint] = []
-    for index in 1..<(data.count - 1) where data[index].y >= data[index - 1].y && data[index].y >= data[index + 1].y {
-        candidates.append(data[index])
+    if data.count > 2 {
+        for index in 1..<(data.count - 1) where data[index].y >= data[index - 1].y && data[index].y >= data[index + 1].y {
+            candidates.append(data[index])
+        }
     }
     candidates.sort { $0.y > $1.y }
     var peaks: [Peak] = []
@@ -837,9 +888,32 @@ func parseDatasets(_ text: String) -> [Dataset] {
 
 func parseData(_ text: String) -> [DataPoint] {
     text.components(separatedBy: .newlines).compactMap { line in
-        let parts = line.replacingOccurrences(of: ",", with: " ").split(separator: " ").compactMap { Double($0) }
+        let normalized = line
+            .replacingOccurrences(of: ",", with: " ")
+            .replacingOccurrences(of: ";", with: " ")
+        let parts = normalized.split(whereSeparator: \.isWhitespace).compactMap { Double($0) }
         return parts.count >= 2 ? DataPoint(x: parts[0], y: parts[1]) : nil
     }.sorted { $0.x < $1.x }
+}
+
+func normalizedLineEndings(_ text: String) -> String {
+    text.replacingOccurrences(of: "\r\n", with: "\n")
+        .replacingOccurrences(of: "\r", with: "\n")
+}
+
+let importableTextTypes: [UTType] = [
+    .plainText,
+    .text,
+    .commaSeparatedText,
+    UTType(filenameExtension: "txt"),
+    UTType(filenameExtension: "dat"),
+    UTType(filenameExtension: "csv")
+].compactMap { $0 }
+
+extension Collection {
+    subscript(safe index: Index) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
 }
 
 func exampleDataset(name: String, shift: Double, scale: Double, offset: Double) -> String {
