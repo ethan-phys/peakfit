@@ -340,18 +340,24 @@ final class PeakFitStore: ObservableObject {
         for _ in 0..<180 {
             var improved = false
             for index in current.indices {
+                let original = current[index]
                 var localValue = current[index]
                 var localScore = best
-                for candidate in [current[index] + steps[index], current[index] - steps[index]] {
-                    var test = current
-                    test[index] = candidate
-                    let model = apply(vector: test, meta: flattened.meta, to: initial)
-                    let score = sse(data: data, model: model)
-                    if score < localScore {
-                        localScore = score
-                        localValue = candidate
-                    }
+                current[index] = original + steps[index]
+                var model = apply(vector: current, meta: flattened.meta, to: initial)
+                var score = sse(data: data, model: model)
+                if score < localScore {
+                    localScore = score
+                    localValue = current[index]
                 }
+                current[index] = original - steps[index]
+                model = apply(vector: current, meta: flattened.meta, to: initial)
+                score = sse(data: data, model: model)
+                if score < localScore {
+                    localScore = score
+                    localValue = current[index]
+                }
+                current[index] = original
                 if localScore < best {
                     current[index] = localValue
                     best = localScore
@@ -359,8 +365,14 @@ final class PeakFitStore: ObservableObject {
                     improved = true
                 }
             }
-            if !improved { steps = steps.map { $0 * 0.62 } }
-            if steps.map(abs).max() ?? 0 < 1e-8 { break }
+            if !improved {
+                var maxStep = 0.0
+                for index in steps.indices {
+                    steps[index] *= 0.62
+                    maxStep = max(maxStep, abs(steps[index]))
+                }
+                if maxStep < 1e-8 { break }
+            }
         }
         return buildFit(data: data, model: bestModel)
     }
@@ -383,18 +395,24 @@ final class PeakFitStore: ObservableObject {
         for _ in 0..<180 {
             var improved = false
             for index in current.indices {
+                let original = current[index]
                 var localValue = current[index]
                 var localScore = best
-                for candidate in [current[index] + steps[index], current[index] - steps[index]] {
-                    var test = current
-                    test[index] = candidate
-                    let nextModels = applyGroup(vector: test, meta: flattened.meta, to: models)
-                    let score = groupSSE(inputs: inputs, models: nextModels)
-                    if score < localScore {
-                        localScore = score
-                        localValue = candidate
-                    }
+                current[index] = original + steps[index]
+                var nextModels = applyGroup(vector: current, meta: flattened.meta, to: models)
+                var score = groupSSE(inputs: inputs, models: nextModels)
+                if score < localScore {
+                    localScore = score
+                    localValue = current[index]
                 }
+                current[index] = original - steps[index]
+                nextModels = applyGroup(vector: current, meta: flattened.meta, to: models)
+                score = groupSSE(inputs: inputs, models: nextModels)
+                if score < localScore {
+                    localScore = score
+                    localValue = current[index]
+                }
+                current[index] = original
                 if localScore < best {
                     current[index] = localValue
                     best = localScore
@@ -402,8 +420,14 @@ final class PeakFitStore: ObservableObject {
                     improved = true
                 }
             }
-            if !improved { steps = steps.map { $0 * 0.62 } }
-            if steps.map(abs).max() ?? 0 < 1e-8 { break }
+            if !improved {
+                var maxStep = 0.0
+                for index in steps.indices {
+                    steps[index] *= 0.62
+                    maxStep = max(maxStep, abs(steps[index]))
+                }
+                if maxStep < 1e-8 { break }
+            }
         }
         return inputs.indices.map { buildFit(data: inputs[$0], model: bestModels[$0]) }
     }
@@ -437,17 +461,35 @@ final class PeakFitStore: ObservableObject {
     }
 
     private func buildFit(data: [DataPoint], model: FitModel) -> FitResult {
-        let rows = data.map { point -> FitRow in
-            let components = model.peaks.map { peakValue(x: point.x, peak: $0, shape: model.shape) }
-            let fitted = baselineAt(x: point.x, model: model) + components.reduce(0, +)
-            return FitRow(
-                x: point.x, observed: point.y, fitted: fitted, residual: point.y - fitted,
-                components: components)
+        var rows: [FitRow] = []
+        rows.reserveCapacity(data.count)
+        var ySum = 0.0
+        var sse = 0.0
+        var maxAbsResidual = 0.0
+        for point in data {
+            var components: [Double] = []
+            components.reserveCapacity(model.peaks.count)
+            var fitted = baselineAt(x: point.x, model: model)
+            for peak in model.peaks {
+                let value = peakValue(x: point.x, peak: peak, shape: model.shape)
+                components.append(value)
+                fitted += value
+            }
+            let residual = point.y - fitted
+            ySum += point.y
+            sse += residual * residual
+            maxAbsResidual = max(maxAbsResidual, abs(residual))
+            rows.append(
+                FitRow(
+                    x: point.x, observed: point.y, fitted: fitted, residual: residual,
+                    components: components))
         }
-        let residuals = rows.map(\.residual)
-        let yMean = data.map(\.y).reduce(0, +) / Double(max(data.count, 1))
-        let sse = residuals.map { $0 * $0 }.reduce(0, +)
-        let total = data.map { pow($0.y - yMean, 2) }.reduce(0, +)
+        let yMean = ySum / Double(max(data.count, 1))
+        var total = 0.0
+        for point in data {
+            let centered = point.y - yMean
+            total += centered * centered
+        }
         let parameters = flatten(model: model).vector.count
         let dof = max(data.count - parameters, 1)
         let stats = FitStats(
@@ -458,7 +500,7 @@ final class PeakFitStore: ObservableObject {
             rmse: sqrt(sse / Double(max(data.count, 1))),
             reducedChi2: sse / Double(dof),
             r2: total > 0 ? 1 - sse / total : 1,
-            maxAbsResidual: residuals.map(abs).max() ?? 0)
+            maxAbsResidual: maxAbsResidual)
         return FitResult(
             model: model, rows: rows, stats: stats, range: (data.first!.x)...(data.last!.x),
             sharedCenters: model.groupFit ? model.peaks.map(\.center) : [])
@@ -470,7 +512,7 @@ struct PeakFitStudioApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .frame(minWidth: 1180, minHeight: 760)
+                .frame(minWidth: 1170, minHeight: 760)
         }
         .windowStyle(.titleBar)
     }
@@ -485,7 +527,9 @@ struct ContentView: View {
             Divider().opacity(0.45)
             VStack(spacing: 10) {
                 header
-                plotPanel(title: "Spectrum", subtitle: "Measured signal, total fit, and peak components") {
+                plotPanel(
+                    title: "Spectrum", subtitle: "Measured signal, total fit, and peak components"
+                ) {
                     SpectrumPlot(
                         dataset: store.activeDataset, fit: store.activeFit,
                         visibleRange: store.displayRange
@@ -569,7 +613,7 @@ struct ContentView: View {
                         }
                         TextEditor(text: $store.rawText)
                             .font(.system(.body, design: .monospaced))
-                            .frame(height: 220)
+                            .frame(height: 150)
                             .clipShape(RoundedRectangle(cornerRadius: 6))
                             .onChange(of: store.rawText) { _, _ in
                                 store.syncDatasets()
@@ -592,19 +636,24 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 GroupBox("Model") {
-                    VStack(alignment: .leading) {
-                        Picker("Peak shape", selection: $store.shape) {
-                            ForEach(PeakShape.allCases) { Text($0.rawValue).tag($0) }
+                    VStack(alignment: .leading, spacing: 9) {
+                        modelMenuRow("Peak shape") {
+                            Picker("", selection: $store.shape) {
+                                ForEach(PeakShape.allCases) { Text($0.rawValue).tag($0) }
+                            }
                         }
-                        .pickerStyle(.menu)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        Picker("Baseline", selection: $store.baseline) {
-                            ForEach(BaselineType.allCases) { Text($0.rawValue).tag($0) }
+                        modelMenuRow("Baseline") {
+                            Picker("", selection: $store.baseline) {
+                                ForEach(BaselineType.allCases) { Text($0.rawValue).tag($0) }
+                            }
                         }
-                        .pickerStyle(.menu)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        Stepper("Peaks: \(store.peakCount)", value: $store.peakCount, in: 1...6)
-                        Toggle("Group fit", isOn: $store.groupFit)
+                        HStack(alignment: .center, spacing: 14) {
+                            Stepper("Peaks: \(store.peakCount)", value: $store.peakCount, in: 1...6)
+                                .frame(width: 142, alignment: .leading)
+                            Toggle("Group fit", isOn: $store.groupFit)
+                                .fixedSize()
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -653,6 +702,20 @@ struct ContentView: View {
         .frame(width: 342)
     }
 
+    private func modelMenuRow<Menu: View>(_ title: String, @ViewBuilder menu: () -> Menu)
+        -> some View
+    {
+        HStack(alignment: .center, spacing: 12) {
+            Text(title)
+                .frame(width: 86, alignment: .leading)
+            menu()
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .frame(width: 150, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+    }
+
     private var results: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
@@ -670,6 +733,7 @@ struct ContentView: View {
                         Text("No fit yet").foregroundStyle(.secondary)
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .panelSurface()
 
                 if let fit = store.activeFit {
@@ -683,7 +747,8 @@ struct ContentView: View {
                                 Text("Amp.").bold()
                                 Text("Frac. Area").bold()
                             }
-                            ForEach(Array(fit.model.peaks.enumerated()), id: \.offset) { index, peak in
+                            ForEach(Array(fit.model.peaks.enumerated()), id: \.offset) {
+                                index, peak in
                                 GridRow {
                                     Text("P\(index + 1)")
                                     Text(format(peak.center, digits: 4))
@@ -694,16 +759,18 @@ struct ContentView: View {
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .panelSurface()
                 }
 
                 AreaRatioComparison(datasets: store.datasets)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .panelSurface()
             }
             .padding(14)
         }
         .background(sidebarBackgroundColor())
-        .frame(width: 356)
+        .frame(width: 350)
     }
 
     private func stat(_ name: String, _ value: String) -> some View {
@@ -881,11 +948,11 @@ struct AreaRatioComparison: View {
                 Text("No fitted datasets").foregroundStyle(.secondary)
             } else {
                 ScrollView(.horizontal) {
-                    Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 6) {
+                    Grid(alignment: .trailing, horizontalSpacing: 6, verticalSpacing: 6) {
                         GridRow {
-                            Text("Dataset").bold().frame(width: 120, alignment: .leading)
+                            Text("Dataset").bold().frame(width: 92, alignment: .leading)
                             ForEach(0..<peakColumns, id: \.self) { index in
-                                Text("P\(index + 1)").bold().frame(width: 58, alignment: .trailing)
+                                Text("P\(index + 1)").bold().frame(width: 40, alignment: .trailing)
                             }
                         }
                         ForEach(fittedDatasets) { dataset in
@@ -894,16 +961,16 @@ struct AreaRatioComparison: View {
                                     Text(dataset.name)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
-                                        .frame(width: 120, alignment: .leading)
+                                        .frame(width: 92, alignment: .leading)
                                     ForEach(0..<peakColumns, id: \.self) { index in
                                         if let peak = fit.model.peaks[safe: index] {
                                             Text(
                                                 format(
                                                     fractionalArea(peak: peak, fit: fit), digits: 5)
                                             )
-                                            .frame(width: 58, alignment: .trailing)
+                                            .frame(width: 40, alignment: .trailing)
                                         } else {
-                                            Text("-").frame(width: 58, alignment: .trailing)
+                                            Text("-").frame(width: 40, alignment: .trailing)
                                         }
                                     }
                                 }
@@ -1015,7 +1082,7 @@ func dataCurveColor() -> Color {
 }
 
 func fitCurveColor() -> Color {
-    Color(nsColor: .systemRed)
+    Color(nsColor: .systemRed).opacity(0.62)
 }
 
 func tickValues(min: Double, max: Double, count: Int) -> [Double] {
@@ -1178,16 +1245,24 @@ func groupStep(for item: FlatMeta, models: [FitModel]) -> Double {
 }
 
 func sse(data: [DataPoint], model: FitModel) -> Double {
-    data.reduce(0) { sum, point in
-        let fitted =
-            baselineAt(x: point.x, model: model)
-            + model.peaks.map { peakValue(x: point.x, peak: $0, shape: model.shape) }.reduce(0, +)
-        return sum + pow(point.y - fitted, 2)
+    var sum = 0.0
+    for point in data {
+        var fitted = baselineAt(x: point.x, model: model)
+        for peak in model.peaks {
+            fitted += peakValue(x: point.x, peak: peak, shape: model.shape)
+        }
+        let residual = point.y - fitted
+        sum += residual * residual
     }
+    return sum
 }
 
 func groupSSE(inputs: [[DataPoint]], models: [FitModel]) -> Double {
-    inputs.indices.reduce(0) { $0 + sse(data: inputs[$1], model: models[$1]) }
+    var sum = 0.0
+    for index in inputs.indices {
+        sum += sse(data: inputs[index], model: models[index])
+    }
+    return sum
 }
 
 func estimateInitialPeaks(data: [DataPoint], count: Int) -> [Peak] {

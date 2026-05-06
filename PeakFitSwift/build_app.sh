@@ -34,6 +34,7 @@ if [[ -f "$ICON_SVG" ]]; then
 fi
 
 xcrun swiftc \
+  -O \
   -parse-as-library \
   -target arm64-apple-macosx14.0 \
   -framework SwiftUI \

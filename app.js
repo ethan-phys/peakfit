@@ -358,7 +358,11 @@ function flattenModel(model) {
 }
 
 function applyVector(model, vector, meta) {
-  const next = structuredClone(model);
+  const next = {
+    ...model,
+    baseline: { ...model.baseline },
+    peaks: model.peaks.map((peak) => ({ ...peak })),
+  };
   meta.forEach((item, i) => {
     const value = vector[i];
     if (item.type === "baseline") {
@@ -382,6 +386,10 @@ function sse(data, model) {
   return sum;
 }
 
+function scoreVector(data, initial, vector, meta) {
+  return sse(data, applyVector(initial, vector, meta));
+}
+
 function fitModel(data) {
   const initial = initialFitModel(data);
   const { vector, meta } = flattenModel(initial);
@@ -398,31 +406,109 @@ function fitModel(data) {
   for (let iter = 0; iter < 180; iter += 1) {
     let improved = false;
     for (let i = 0; i < current.length; i += 1) {
-      const candidates = [current[i] + steps[i], current[i] - steps[i]];
+      const original = current[i];
       let localBestValue = current[i];
       let localBestScore = best;
-      for (const candidate of candidates) {
-        const test = current.slice();
-        test[i] = candidate;
-        const testModel = applyVector(initial, test, meta);
-        const score = sse(data, testModel);
-        if (score < localBestScore) {
-          localBestScore = score;
-          localBestValue = candidate;
-        }
+      current[i] = original + steps[i];
+      let score = scoreVector(data, initial, current, meta);
+      if (score < localBestScore) {
+        localBestScore = score;
+        localBestValue = current[i];
       }
+      current[i] = original - steps[i];
+      score = scoreVector(data, initial, current, meta);
+      if (score < localBestScore) {
+        localBestScore = score;
+        localBestValue = current[i];
+      }
+      current[i] = original;
       if (localBestScore < best) {
         current[i] = localBestValue;
         best = localBestScore;
         improved = true;
       }
     }
-    if (!improved) steps = steps.map((step) => step * 0.62);
-    if (Math.max(...steps.map(Math.abs)) < 1e-8) break;
+    if (!improved) {
+      let maxStep = 0;
+      for (let i = 0; i < steps.length; i += 1) {
+        steps[i] *= 0.62;
+        maxStep = Math.max(maxStep, Math.abs(steps[i]));
+      }
+      if (maxStep < 1e-8) break;
+    }
   }
 
   currentModel = applyVector(initial, current, meta);
   return buildFitResult(data, currentModel);
+}
+
+function groupScoreVector(fitInputs, initialModels, vector, meta) {
+  return groupSse(fitInputs, applyGroupVector(initialModels, vector, meta));
+}
+
+function fitGroupModels(fitInputs) {
+  const initialModels = fitInputs.map(({ data }) => initialFitModel(data));
+  const sharedCenters = initialModels[0].peaks.map((peak) => peak.center);
+  initialModels.forEach((model) => {
+    model.peaks.forEach((peak, peakIndex) => {
+      peak.center = sharedCenters[peakIndex];
+      peak.groupSharedCenter = true;
+    });
+    model.groupFit = true;
+  });
+
+  const { vector, meta } = flattenGroupModels(initialModels);
+  let current = vector.slice();
+  let currentModels = applyGroupVector(initialModels, current, meta);
+  let best = groupSse(fitInputs, currentModels);
+  let steps = meta.map((item) => groupStep(item, initialModels));
+
+  for (let iter = 0; iter < 180; iter += 1) {
+    let improved = false;
+    for (let i = 0; i < current.length; i += 1) {
+      const original = current[i];
+      let localBestValue = current[i];
+      let localBestScore = best;
+      current[i] = original + steps[i];
+      let score = groupScoreVector(fitInputs, initialModels, current, meta);
+      if (score < localBestScore) {
+        localBestScore = score;
+        localBestValue = current[i];
+      }
+      current[i] = original - steps[i];
+      score = groupScoreVector(fitInputs, initialModels, current, meta);
+      if (score < localBestScore) {
+        localBestScore = score;
+        localBestValue = current[i];
+      }
+      current[i] = original;
+      if (localBestScore < best) {
+        current[i] = localBestValue;
+        best = localBestScore;
+        improved = true;
+      }
+    }
+    if (!improved) {
+      let maxStep = 0;
+      for (let i = 0; i < steps.length; i += 1) {
+        steps[i] *= 0.62;
+        maxStep = Math.max(maxStep, Math.abs(steps[i]));
+      }
+      if (maxStep < 1e-8) break;
+    }
+  }
+
+  currentModels = applyGroupVector(initialModels, current, meta);
+  return fitInputs.map(({ data }, index) => {
+    const result = buildFitResult(data, currentModels[index]);
+    result.groupFit = {
+      enabled: true,
+      datasetCount: fitInputs.length,
+      sharedCenters: currentModels[index].peaks.map((peak) => peak.center),
+      totalSse: best,
+    };
+    return result;
+  });
 }
 
 function buildFitResult(data, model) {
@@ -497,7 +583,11 @@ function flattenGroupModels(models) {
 }
 
 function applyGroupVector(initialModels, vector, meta) {
-  const nextModels = structuredClone(initialModels);
+  const nextModels = initialModels.map((model) => ({
+    ...model,
+    baseline: { ...model.baseline },
+    peaks: model.peaks.map((peak) => ({ ...peak })),
+  }));
   const sharedCenters = nextModels[0].peaks.map((peak) => peak.center);
   meta.forEach((item, i) => {
     const value = vector[i];
@@ -537,62 +627,6 @@ function groupStep(item, models) {
   return Math.max((model.yMax - model.yMin) / 3, 1);
 }
 
-function fitGroupModels(fitInputs) {
-  const initialModels = fitInputs.map(({ data }) => initialFitModel(data));
-  const sharedCenters = initialModels[0].peaks.map((peak) => peak.center);
-  initialModels.forEach((model) => {
-    model.peaks.forEach((peak, peakIndex) => {
-      peak.center = sharedCenters[peakIndex];
-      peak.groupSharedCenter = true;
-    });
-    model.groupFit = true;
-  });
-
-  const { vector, meta } = flattenGroupModels(initialModels);
-  let current = vector.slice();
-  let currentModels = applyGroupVector(initialModels, current, meta);
-  let best = groupSse(fitInputs, currentModels);
-  let steps = meta.map((item) => groupStep(item, initialModels));
-
-  for (let iter = 0; iter < 180; iter += 1) {
-    let improved = false;
-    for (let i = 0; i < current.length; i += 1) {
-      const candidates = [current[i] + steps[i], current[i] - steps[i]];
-      let localBestValue = current[i];
-      let localBestScore = best;
-      for (const candidate of candidates) {
-        const test = current.slice();
-        test[i] = candidate;
-        const testModels = applyGroupVector(initialModels, test, meta);
-        const score = groupSse(fitInputs, testModels);
-        if (score < localBestScore) {
-          localBestScore = score;
-          localBestValue = candidate;
-        }
-      }
-      if (localBestScore < best) {
-        current[i] = localBestValue;
-        best = localBestScore;
-        improved = true;
-      }
-    }
-    if (!improved) steps = steps.map((step) => step * 0.62);
-    if (Math.max(...steps.map(Math.abs)) < 1e-8) break;
-  }
-
-  currentModels = applyGroupVector(initialModels, current, meta);
-  return fitInputs.map(({ data }, index) => {
-    const result = buildFitResult(data, currentModels[index]);
-    result.groupFit = {
-      enabled: true,
-      datasetCount: fitInputs.length,
-      sharedCenters: currentModels[index].peaks.map((peak) => peak.center),
-      totalSse: best,
-    };
-    return result;
-  });
-}
-
 function drawAll() {
   drawSpectrum();
   drawResiduals();
@@ -622,7 +656,7 @@ function drawSpectrum() {
     fit.model.peaks.forEach((_, index) => {
       drawPolyline(ctx, plot, fit.fitted, colors[index % colors.length], 1.05, (p) => baselineAt(p.x, fit.model) + p.components[index]);
     });
-    drawPolyline(ctx, plot, fit.fitted, "#118a8a", 2.4, (p) => p.yFit);
+    drawPolyline(ctx, plot, fit.fitted, "rgba(17, 138, 138, 0.62)", 2.4, (p) => p.yFit);
   }
   drawAxesLabels(ctx, plot, "x", "intensity");
 }
