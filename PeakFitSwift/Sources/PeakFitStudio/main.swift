@@ -20,6 +20,7 @@ struct Peak {
     var center: Double
     var width: Double
     var fixedCenter: Bool
+    var fixedWidth: Bool
 }
 
 struct FitModel {
@@ -80,7 +81,9 @@ enum BaselineType: String, CaseIterable, Identifiable {
 struct PeakConstraint: Identifiable {
     let id = UUID()
     var center: Double
-    var fixed: Bool
+    var width: Double
+    var fixedCenter: Bool
+    var fixedWidth: Bool
 }
 
 @MainActor
@@ -90,6 +93,7 @@ final class PeakFitStore: ObservableObject {
     @Published var rawText = ""
     @Published var rangeMin = ""
     @Published var rangeMax = ""
+    @Published var displayRange: ClosedRange<Double>?
     @Published var shape: PeakShape = .gaussian
     @Published var baseline: BaselineType = .constant
     @Published var peakCount = 3
@@ -183,6 +187,7 @@ final class PeakFitStore: ObservableObject {
         if resetRange, let data = activeDataset?.data, let first = data.first, let last = data.last {
             rangeMin = format(first.x, digits: 6)
             rangeMax = format(last.x, digits: 6)
+            displayRange = first.x...last.x
         }
     }
 
@@ -199,14 +204,24 @@ final class PeakFitStore: ObservableObject {
         guard let data = activeDataset?.data, let first = data.first, let last = data.last else { return }
         rangeMin = format(first.x, digits: 6)
         rangeMax = format(last.x, digits: 6)
+        displayRange = first.x...last.x
         clearFits()
         seedConstraints()
+    }
+
+    func applyRange() {
+        guard let range = rangeFromFields() else {
+            status = "Enter a valid fit range with Min x < Max x."
+            return
+        }
+        displayRange = range
+        status = "Display range applied: \(format(range.lowerBound, digits: 6)) to \(format(range.upperBound, digits: 6))."
     }
 
     func seedConstraints() {
         guard let data = fitRangeData(for: activeDataset) ?? activeDataset?.data else { return }
         let seeds = estimateInitialPeaks(data: data, count: peakCount)
-        constraints = seeds.map { PeakConstraint(center: $0.center, fixed: false) }
+        constraints = seeds.map { PeakConstraint(center: $0.center, width: $0.width, fixedCenter: false, fixedWidth: false) }
     }
 
     func clearFits() {
@@ -273,9 +288,14 @@ final class PeakFitStore: ObservableObject {
 
     private func fitRangeData(for dataset: Dataset?) -> [DataPoint]? {
         guard let dataset else { return nil }
-        guard let min = Double(rangeMin), let max = Double(rangeMax), min < max else { return dataset.data }
-        let selected = dataset.data.filter { $0.x >= min && $0.x <= max }
+        guard let range = rangeFromFields() else { return dataset.data }
+        let selected = dataset.data.filter { $0.x >= range.lowerBound && $0.x <= range.upperBound }
         return selected.isEmpty ? dataset.data : selected
+    }
+
+    private func rangeFromFields() -> ClosedRange<Double>? {
+        guard let min = Double(rangeMin), let max = Double(rangeMax), min < max else { return nil }
+        return min...max
     }
 
     private func readTextFile(_ url: URL) -> String? {
@@ -377,10 +397,12 @@ final class PeakFitStore: ObservableObject {
             shape: shape,
             baseline: baseline,
             peaks: seeds.enumerated().map { index, seed in
-                Peak(amplitude: max(seed.amplitude, 1e-6),
-                     center: constraints.indices.contains(index) ? constraints[index].center : seed.center,
-                     width: max(seed.width, span / 200, 1e-6),
-                     fixedCenter: constraints.indices.contains(index) && constraints[index].fixed)
+                let constraint = constraints[safe: index]
+                return Peak(amplitude: max(seed.amplitude, 1e-6),
+                            center: constraint?.center ?? seed.center,
+                            width: max(constraint?.width ?? seed.width, span / 200, 1e-6),
+                            fixedCenter: constraint?.fixedCenter ?? false,
+                            fixedWidth: constraint?.fixedWidth ?? false)
             },
             c0: baseline == .none ? 0 : yMin,
             c1: baseline == .linear ? ((yValues.last ?? 0) - (yValues.first ?? 0)) / max(span, 1e-9) : 0,
@@ -435,17 +457,16 @@ struct ContentView: View {
             Divider()
             VStack(spacing: 10) {
                 header
-                SpectrumPlot(dataset: store.activeDataset, fit: store.activeFit)
-                    .frame(minHeight: 360)
-                ResidualPlot(fit: store.activeFit)
+                SpectrumPlot(dataset: store.activeDataset, fit: store.activeFit, visibleRange: store.displayRange)
+                    .frame(minHeight: 470)
+                ResidualPlot(fit: store.activeFit, visibleRange: store.displayRange)
                     .frame(height: 150)
-                ReportPreview(fit: store.activeFit)
-                    .frame(height: 190)
             }
             .padding()
             Divider()
             results
         }
+        .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             store.loadDebugImportIfRequested()
         }
@@ -463,6 +484,7 @@ struct ContentView: View {
             Button("Fit All") { store.fitAll() }.buttonStyle(.borderedProminent)
             Button("Export CSV") { store.exportCSV() }
         }
+        .padding(.bottom, 4)
     }
 
     private var sidebar: some View {
@@ -484,45 +506,78 @@ struct ContentView: View {
                         TextEditor(text: $store.rawText)
                             .font(.system(.body, design: .monospaced))
                             .frame(height: 220)
+                            .clipShape(RoundedRectangle(cornerRadius: 6))
                             .onChange(of: store.rawText) { _, _ in
                                 store.syncDatasets()
                                 store.clearFits()
                             }
                     }
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 GroupBox("Fit Range") {
-                    VStack {
+                    VStack(alignment: .leading) {
                         TextField("Min x", text: $store.rangeMin)
                         TextField("Max x", text: $store.rangeMax)
-                        Button("Use Full Range") { store.useFullRange() }
+                        HStack {
+                            Button("Apply") { store.applyRange() }
+                                .buttonStyle(.borderedProminent)
+                            Button("Use Full Range") { store.useFullRange() }
+                        }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 GroupBox("Model") {
-                    VStack {
+                    VStack(alignment: .leading) {
                         Picker("Peak shape", selection: $store.shape) {
                             ForEach(PeakShape.allCases) { Text($0.rawValue).tag($0) }
                         }
+                        .pickerStyle(.menu)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         Picker("Baseline", selection: $store.baseline) {
                             ForEach(BaselineType.allCases) { Text($0.rawValue).tag($0) }
                         }
+                        .pickerStyle(.menu)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         Stepper("Peaks: \(store.peakCount)", value: $store.peakCount, in: 1...6)
                         Toggle("Group fit", isOn: $store.groupFit)
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
                 GroupBox("Peak Constraints") {
                     VStack(alignment: .leading) {
                         Button("Seed from Data") { store.seedConstraints() }
-                        ForEach($store.constraints) { $constraint in
-                            HStack {
-                                TextField("Center", value: $constraint.center, format: .number)
-                                Toggle("Fixed", isOn: $constraint.fixed)
+                        Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
+                            GridRow {
+                                Text("#").foregroundStyle(.secondary)
+                                Text("Center").foregroundStyle(.secondary)
+                                Text("Fix").foregroundStyle(.secondary)
+                                Text("Width").foregroundStyle(.secondary)
+                                Text("Fix").foregroundStyle(.secondary)
+                            }
+                            ForEach(store.constraints.indices, id: \.self) { index in
+                                GridRow {
+                                    Text("P\(index + 1)")
+                                    TextField("Center", value: $store.constraints[index].center, format: .number)
+                                        .frame(width: 74)
+                                    Toggle("", isOn: $store.constraints[index].fixedCenter)
+                                        .labelsHidden()
+                                    TextField("Width", value: $store.constraints[index].width, format: .number)
+                                        .frame(width: 66)
+                                    Toggle("", isOn: $store.constraints[index].fixedWidth)
+                                        .labelsHidden()
+                                }
                             }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
             .padding()
         }
+        .background(Color(nsColor: .controlBackgroundColor))
         .frame(width: 330)
     }
 
@@ -560,9 +615,12 @@ struct ContentView: View {
             } else {
                 Text("No fit yet").foregroundStyle(.secondary)
             }
+            Divider()
+            AreaRatioComparison(datasets: store.datasets)
             Spacer()
         }
         .padding()
+        .background(Color(nsColor: .controlBackgroundColor))
         .frame(width: 340)
     }
 
@@ -577,22 +635,39 @@ struct ContentView: View {
 struct SpectrumPlot: View {
     var dataset: Dataset?
     var fit: FitResult?
+    var visibleRange: ClosedRange<Double>?
 
     var body: some View {
         Canvas { context, size in
             guard let data = dataset?.data, data.count > 1 else { return }
             let fitRows = fit?.rows ?? []
-            let xMin = fit?.range.lowerBound ?? data.first!.x
-            let xMax = fit?.range.upperBound ?? data.last!.x
-            var yValues = data.map(\.y)
-            yValues.append(contentsOf: fitRows.map(\.fitted))
+            let xMin = visibleRange?.lowerBound ?? fit?.range.lowerBound ?? data.first!.x
+            let xMax = visibleRange?.upperBound ?? fit?.range.upperBound ?? data.last!.x
+            let plottedData = data.filter { $0.x >= xMin && $0.x <= xMax }
+            let plottedFitRows = fitRows.filter { $0.x >= xMin && $0.x <= xMax }
+            var yValues = plottedData.map(\.y)
+            yValues.append(contentsOf: plottedFitRows.map(\.fitted))
+            for componentIndex in componentIndices(rows: plottedFitRows) {
+                yValues.append(contentsOf: plottedFitRows.compactMap { $0.components[safe: componentIndex] })
+            }
+            if yValues.isEmpty {
+                yValues = data.map(\.y)
+            }
             let yMin = yValues.min() ?? 0
             let yMax = yValues.max() ?? 1
             let bounds = PlotBounds(xMin: xMin, xMax: xMax, yMin: yMin, yMax: yMax, size: size)
-            drawGrid(context: &context, bounds: bounds)
-            drawLine(context: &context, bounds: bounds, points: data.map { ($0.x, $0.y) }, color: .primary, width: 1.4)
-            if !fitRows.isEmpty {
-                drawLine(context: &context, bounds: bounds, points: fitRows.map { ($0.x, $0.fitted) }, color: .teal, width: 2.2)
+            drawAxes(context: &context, bounds: bounds, xLabel: "x", yLabel: "Intensity")
+            drawLine(context: &context, bounds: bounds, points: plottedData.map { ($0.x, $0.y) }, color: .primary, width: 1.4)
+            if !plottedFitRows.isEmpty {
+                drawLine(context: &context, bounds: bounds, points: plottedFitRows.map { ($0.x, $0.fitted) }, color: .teal, width: 2.2)
+                for componentIndex in componentIndices(rows: plottedFitRows) {
+                    let points = plottedFitRows.compactMap { row -> (Double, Double)? in
+                        guard let value = row.components[safe: componentIndex] else { return nil }
+                        return (row.x, value)
+                    }
+                    drawLine(context: &context, bounds: bounds, points: points, color: peakColor(componentIndex), width: 1.5)
+                }
+                drawLegend(context: &context, bounds: bounds, peakCount: componentIndices(rows: plottedFitRows).count)
             }
         }
         .background(Color(nsColor: .textBackgroundColor))
@@ -602,14 +677,19 @@ struct SpectrumPlot: View {
 
 struct ResidualPlot: View {
     var fit: FitResult?
+    var visibleRange: ClosedRange<Double>?
 
     var body: some View {
         Canvas { context, size in
             guard let fit, fit.rows.count > 1 else { return }
-            let maxAbs = max(fit.rows.map { abs($0.residual) }.max() ?? 1, 1)
-            let bounds = PlotBounds(xMin: fit.range.lowerBound, xMax: fit.range.upperBound, yMin: -maxAbs * 1.2, yMax: maxAbs * 1.2, size: size)
-            drawGrid(context: &context, bounds: bounds)
-            drawLine(context: &context, bounds: bounds, points: fit.rows.map { ($0.x, $0.residual) }, color: .red, width: 1.3)
+            let xMin = visibleRange?.lowerBound ?? fit.range.lowerBound
+            let xMax = visibleRange?.upperBound ?? fit.range.upperBound
+            let rows = fit.rows.filter { $0.x >= xMin && $0.x <= xMax }
+            let residuals = rows.isEmpty ? fit.rows.map(\.residual) : rows.map(\.residual)
+            let maxAbs = max(residuals.map(abs).max() ?? 1, 1)
+            let bounds = PlotBounds(xMin: xMin, xMax: xMax, yMin: -maxAbs * 1.2, yMax: maxAbs * 1.2, size: size)
+            drawAxes(context: &context, bounds: bounds, xLabel: "x", yLabel: "Residual")
+            drawLine(context: &context, bounds: bounds, points: rows.map { ($0.x, $0.residual) }, color: .red, width: 1.3)
         }
         .background(Color(nsColor: .textBackgroundColor))
         .clipShape(RoundedRectangle(cornerRadius: 8))
@@ -638,6 +718,57 @@ struct ReportPreview: View {
     }
 }
 
+struct AreaRatioComparison: View {
+    var datasets: [Dataset]
+
+    private var fittedDatasets: [Dataset] {
+        datasets.filter { $0.fit != nil }
+    }
+
+    private var peakColumns: Int {
+        fittedDatasets.compactMap { $0.fit?.model.peaks.count }.max() ?? 0
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Area Ratio Comparison").font(.headline)
+            if fittedDatasets.isEmpty {
+                Text("No fitted datasets").foregroundStyle(.secondary)
+            } else {
+                ScrollView(.horizontal) {
+                    Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 6) {
+                        GridRow {
+                            Text("Dataset").bold().frame(width: 120, alignment: .leading)
+                            ForEach(0..<peakColumns, id: \.self) { index in
+                                Text("P\(index + 1)").bold().frame(width: 58, alignment: .trailing)
+                            }
+                        }
+                        ForEach(fittedDatasets) { dataset in
+                            if let fit = dataset.fit {
+                                GridRow {
+                                    Text(dataset.name)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .frame(width: 120, alignment: .leading)
+                                    ForEach(0..<peakColumns, id: \.self) { index in
+                                        if let peak = fit.model.peaks[safe: index] {
+                                            Text(format(fractionalArea(peak: peak, fit: fit), digits: 5))
+                                                .frame(width: 58, alignment: .trailing)
+                                        } else {
+                                            Text("-").frame(width: 58, alignment: .trailing)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .font(.system(.caption, design: .monospaced))
+                }
+            }
+        }
+    }
+}
+
 struct PlotBounds {
     let xMin: Double
     let xMax: Double
@@ -645,10 +776,10 @@ struct PlotBounds {
     let yMax: Double
     let size: CGSize
 
-    private var left: Double { 50 }
-    private var right: Double { max(Double(size.width) - 16, left + 1) }
-    private var top: Double { 16 }
-    private var bottom: Double { max(Double(size.height) - 28, top + 1) }
+    var left: Double { 68 }
+    var right: Double { max(Double(size.width) - 18, left + 1) }
+    var top: Double { 24 }
+    var bottom: Double { max(Double(size.height) - 46, top + 1) }
 
     func x(_ value: Double) -> Double {
         left + ((value - xMin) / max(xMax - xMin, 1e-9)) * (right - left)
@@ -659,17 +790,93 @@ struct PlotBounds {
     }
 }
 
+func drawAxes(context: inout GraphicsContext, bounds: PlotBounds, xLabel: String, yLabel: String) {
+    let xTicks = tickValues(min: bounds.xMin, max: bounds.xMax, count: 6)
+    let yTicks = tickValues(min: bounds.yMin, max: bounds.yMax, count: 5)
+    var gridPath = Path()
+    var axisPath = Path()
+
+    axisPath.move(to: CGPoint(x: bounds.left, y: bounds.top))
+    axisPath.addLine(to: CGPoint(x: bounds.left, y: bounds.bottom))
+    axisPath.addLine(to: CGPoint(x: bounds.right, y: bounds.bottom))
+
+    for value in xTicks {
+        let x = bounds.x(value)
+        gridPath.move(to: CGPoint(x: x, y: bounds.top))
+        gridPath.addLine(to: CGPoint(x: x, y: bounds.bottom))
+        axisPath.move(to: CGPoint(x: x, y: bounds.bottom))
+        axisPath.addLine(to: CGPoint(x: x, y: bounds.bottom + 4))
+        context.draw(axisText(formatAxisTick(value)), at: CGPoint(x: x, y: bounds.bottom + 16), anchor: .top)
+    }
+    for value in yTicks {
+        let y = bounds.y(value)
+        gridPath.move(to: CGPoint(x: bounds.left, y: y))
+        gridPath.addLine(to: CGPoint(x: bounds.right, y: y))
+        axisPath.move(to: CGPoint(x: bounds.left - 4, y: y))
+        axisPath.addLine(to: CGPoint(x: bounds.left, y: y))
+        context.draw(axisText(formatAxisTick(value)), at: CGPoint(x: bounds.left - 8, y: y), anchor: .trailing)
+    }
+    context.stroke(gridPath, with: .color(.gray.opacity(0.22)), lineWidth: 1)
+    context.stroke(axisPath, with: .color(.secondary), lineWidth: 1)
+    context.draw(axisText(xLabel), at: CGPoint(x: (bounds.left + bounds.right) / 2, y: Double(bounds.size.height) - 8), anchor: .bottom)
+    context.draw(axisText(yLabel), at: CGPoint(x: bounds.left, y: 6), anchor: .topLeading)
+}
+
+func drawLegend(context: inout GraphicsContext, bounds: PlotBounds, peakCount: Int) {
+    let entries: [(String, Color)] = [("Data", .primary), ("Fit", .teal)] + (0..<peakCount).map { ("P\($0 + 1)", peakColor($0)) }
+    let rowHeight = 16.0
+    let width = 86.0
+    let height = Double(entries.count) * rowHeight + 10
+    let x = bounds.right - width - 8
+    let y = bounds.top + 8
+    let background = Path(roundedRect: CGRect(x: x, y: y, width: width, height: height), cornerRadius: 6)
+    context.fill(background, with: .color(Color(nsColor: .textBackgroundColor).opacity(0.86)))
+    context.stroke(background, with: .color(.gray.opacity(0.28)), lineWidth: 1)
+
+    for (index, entry) in entries.enumerated() {
+        let rowY = y + 8 + Double(index) * rowHeight
+        var swatch = Path()
+        swatch.move(to: CGPoint(x: x + 9, y: rowY + 6))
+        swatch.addLine(to: CGPoint(x: x + 28, y: rowY + 6))
+        context.stroke(swatch, with: .color(entry.1), lineWidth: entry.0 == "Fit" ? 2.2 : 1.6)
+        context.draw(axisText(entry.0), at: CGPoint(x: x + 34, y: rowY + 6), anchor: .leading)
+    }
+}
+
+func componentIndices(rows: [FitRow]) -> [Int] {
+    guard let count = rows.map(\.components.count).max(), count > 0 else { return [] }
+    return Array(0..<count)
+}
+
+func peakColor(_ index: Int) -> Color {
+    let colors: [Color] = [.orange, .purple, .blue, .pink, .green, .indigo]
+    return colors[index % colors.count]
+}
+
+func tickValues(min: Double, max: Double, count: Int) -> [Double] {
+    guard count > 1, min.isFinite, max.isFinite, min != max else { return [min] }
+    return (0..<count).map { min + (max - min) * Double($0) / Double(count - 1) }
+}
+
+func axisText(_ value: String) -> Text {
+    Text(value).font(.system(size: 10)).foregroundStyle(.secondary)
+}
+
+func formatAxisTick(_ value: Double) -> String {
+    format(value, digits: abs(value) >= 1000 || (abs(value) > 0 && abs(value) < 0.01) ? 3 : 4)
+}
+
 func drawGrid(context: inout GraphicsContext, bounds: PlotBounds) {
     var path = Path()
     for i in 0...5 {
         let x = bounds.x(bounds.xMin + (bounds.xMax - bounds.xMin) * Double(i) / 5)
-        path.move(to: CGPoint(x: x, y: 16))
-        path.addLine(to: CGPoint(x: x, y: bounds.size.height - 28))
+        path.move(to: CGPoint(x: x, y: bounds.top))
+        path.addLine(to: CGPoint(x: x, y: bounds.bottom))
     }
     for i in 0...4 {
         let y = bounds.y(bounds.yMin + (bounds.yMax - bounds.yMin) * Double(i) / 4)
-        path.move(to: CGPoint(x: 50, y: y))
-        path.addLine(to: CGPoint(x: bounds.size.width - 16, y: y))
+        path.move(to: CGPoint(x: bounds.left, y: y))
+        path.addLine(to: CGPoint(x: bounds.right, y: y))
     }
     context.stroke(path, with: .color(.gray.opacity(0.25)), lineWidth: 1)
 }
@@ -710,8 +917,10 @@ func flatten(model: FitModel) -> (vector: [Double], meta: [FlatMeta]) {
             vector.append(peak.center)
             meta.append(FlatMeta(type: "peak", dataset: 0, peak: index, key: "center", xSpan: model.xSpan))
         }
-        vector.append(peak.width)
-        meta.append(FlatMeta(type: "peak", dataset: 0, peak: index, key: "width", xSpan: model.xSpan))
+        if !peak.fixedWidth {
+            vector.append(peak.width)
+            meta.append(FlatMeta(type: "peak", dataset: 0, peak: index, key: "width", xSpan: model.xSpan))
+        }
     }
     return (vector, meta)
 }
@@ -813,12 +1022,12 @@ func estimateInitialPeaks(data: [DataPoint], count: Int) -> [Peak] {
     var peaks: [Peak] = []
     let minGap = span / Double(count * 3 + 1)
     for candidate in candidates where peaks.allSatisfy({ abs($0.center - candidate.x) > minGap }) {
-        peaks.append(Peak(amplitude: max(candidate.y - yMin, (yMax - yMin) / 4), center: candidate.x, width: span / Double(count * 8 + 4), fixedCenter: false))
+        peaks.append(Peak(amplitude: max(candidate.y - yMin, (yMax - yMin) / 4), center: candidate.x, width: span / Double(count * 8 + 4), fixedCenter: false, fixedWidth: false))
         if peaks.count == count { break }
     }
     while peaks.count < count {
         let fraction = Double(peaks.count + 1) / Double(count + 1)
-        peaks.append(Peak(amplitude: max((yMax - yMin) / 2, 1), center: first.x + span * fraction, width: span / Double(count * 8 + 4), fixedCenter: false))
+        peaks.append(Peak(amplitude: max((yMax - yMin) / 2, 1), center: first.x + span * fraction, width: span / Double(count * 8 + 4), fixedCenter: false, fixedWidth: false))
     }
     return peaks.sorted { $0.center < $1.center }
 }
@@ -942,10 +1151,10 @@ func reportCSV(fit: FitResult, datasetName: String) -> String {
         "# statistics.r2: \(format(fit.stats.r2, digits: 10))",
         "# statistics.rmse: \(format(fit.stats.rmse, digits: 10))",
         "# best_fit_peaks",
-        "# peak,center,width,amplitude,area,fractional_area,fixed_center"
+        "# peak,center,width,amplitude,area,fractional_area,fixed_center,fixed_width"
     ]
     for (index, peak) in fit.model.peaks.enumerated() {
-        rows.append("# P\(index + 1),\(format(peak.center, digits: 10)),\(format(peak.width, digits: 10)),\(format(peak.amplitude, digits: 10)),\(format(peakArea(peak: peak, shape: fit.model.shape), digits: 10)),\(format(fractionalArea(peak: peak, fit: fit), digits: 10)),\(peak.fixedCenter)")
+        rows.append("# P\(index + 1),\(format(peak.center, digits: 10)),\(format(peak.width, digits: 10)),\(format(peak.amplitude, digits: 10)),\(format(peakArea(peak: peak, shape: fit.model.shape), digits: 10)),\(format(fractionalArea(peak: peak, fit: fit), digits: 10)),\(peak.fixedCenter),\(peak.fixedWidth)")
     }
     var headers = ["x", "y_observed", "y_fit", "residual"]
     headers.append(contentsOf: fit.model.peaks.indices.map { "component_P\($0 + 1)" })
