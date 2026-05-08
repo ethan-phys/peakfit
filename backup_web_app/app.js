@@ -8,6 +8,8 @@ const state = {
   activeTab: "summary",
 };
 
+const MAX_PEAK_COUNT = 12;
+
 const els = {
   dataInput: document.getElementById("dataInput"),
   datasetSelect: document.getElementById("datasetSelect"),
@@ -221,7 +223,7 @@ function getDatasetFitRangeData(dataset) {
 }
 
 function buildConstraintRows() {
-  const count = clamp(Math.round(Number(els.peakCount.value) || 1), 1, 6);
+  const count = clamp(Math.round(Number(els.peakCount.value) || 1), 1, MAX_PEAK_COUNT);
   els.peakCount.value = String(count);
   const seeds = estimateInitialPeaks(getSelectedOrAllData(), count);
   const existing = readConstraints();
@@ -294,7 +296,7 @@ function estimateInitialPeaks(data, count) {
 }
 
 function initialFitModel(data) {
-  const count = clamp(Math.round(Number(els.peakCount.value) || 1), 1, 6);
+  const count = clamp(Math.round(Number(els.peakCount.value) || 1), 1, MAX_PEAK_COUNT);
   const constraints = readConstraints();
   const seeds = estimateInitialPeaks(data, count);
   const xSpan = data[data.length - 1].x - data[0].x || 1;

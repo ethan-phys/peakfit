@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 
+let maxPeakCount = 12
+
 struct DataPoint: Identifiable {
     let id = UUID()
     let x: Double
@@ -648,7 +650,7 @@ struct ContentView: View {
                             }
                         }
                         HStack(alignment: .center, spacing: 14) {
-                            Stepper("Peaks: \(store.peakCount)", value: $store.peakCount, in: 1...6)
+                            Stepper("Peaks: \(store.peakCount)", value: $store.peakCount, in: 1...maxPeakCount)
                                 .frame(width: 142, alignment: .leading)
                             Toggle("Group fit", isOn: $store.groupFit)
                                 .fixedSize()
