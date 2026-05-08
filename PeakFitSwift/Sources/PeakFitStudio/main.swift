@@ -3,6 +3,20 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 let maxPeakCount = 12
+let appBackground = Color(red: 0.944, green: 0.958, blue: 0.984)
+let appChrome = Color(red: 0.996, green: 0.997, blue: 1.000)
+let panelBackground = Color(red: 0.977, green: 0.982, blue: 0.990)
+let panelBackgroundRaised = Color(red: 0.918, green: 0.950, blue: 0.978)
+let plotBackground = Color(red: 0.969, green: 0.975, blue: 0.984)
+let borderColor = Color(red: 0.875, green: 0.895, blue: 0.925)
+let primaryText = Color(red: 0.060, green: 0.065, blue: 0.080)
+let secondaryText = Color(red: 0.505, green: 0.525, blue: 0.570)
+let mutedText = Color(red: 0.670, green: 0.690, blue: 0.730)
+let accentBlue = Color(red: 0.765, green: 0.915, blue: 0.975)
+let accentBlueBright = Color(red: 0.135, green: 0.370, blue: 0.590)
+let accentGreen = Color(red: 0.620, green: 0.875, blue: 0.700)
+let accentRed = Color(red: 0.835, green: 0.245, blue: 0.340)
+let accentAmber = Color(red: 0.945, green: 0.735, blue: 0.325)
 
 struct DataPoint: Identifiable {
     let id = UUID()
@@ -23,6 +37,8 @@ struct Peak {
     var width: Double
     var fixedCenter: Bool
     var fixedWidth: Bool
+    var tiedToShift: Bool = false
+    var referenceCenter: Double = 0
 }
 
 struct FitModel {
@@ -36,12 +52,15 @@ struct FitModel {
     var yMax: Double
     var xSpan: Double
     var groupFit: Bool = false
+    var relativeShift: Bool = false
+    var globalShift: Double = 0
 }
 
 struct FitRow: Identifiable {
     let id = UUID()
     let x: Double
     let observed: Double
+    let baseline: Double
     let fitted: Double
     let residual: Double
     let components: [Double]
@@ -86,6 +105,7 @@ struct PeakConstraint: Identifiable {
     var width: Double
     var fixedCenter: Bool
     var fixedWidth: Bool
+    var tiedToShift: Bool
 }
 
 @MainActor
@@ -100,6 +120,7 @@ final class PeakFitStore: ObservableObject {
     @Published var baseline: BaselineType = .constant
     @Published var peakCount = 3
     @Published var groupFit = false
+    @Published var relativeShiftModel = false
     @Published var constraints: [PeakConstraint] = []
     @Published var status = "Load data or use the example spectrum."
 
@@ -235,7 +256,8 @@ final class PeakFitStore: ObservableObject {
         let seeds = estimateInitialPeaks(data: data, count: peakCount)
         constraints = seeds.map {
             PeakConstraint(
-                center: $0.center, width: $0.width, fixedCenter: false, fixedWidth: false)
+                center: $0.center, width: $0.width, fixedCenter: false, fixedWidth: false,
+                tiedToShift: false)
         }
     }
 
@@ -445,12 +467,16 @@ final class PeakFitStore: ObservableObject {
             baseline: baseline,
             peaks: seeds.enumerated().map { index, seed in
                 let constraint = constraints[safe: index]
+                let referenceCenter = constraint?.center ?? seed.center
+                let tiedToShift = relativeShiftModel && (constraint?.tiedToShift ?? false)
                 return Peak(
                     amplitude: max(seed.amplitude, 1e-6),
-                    center: constraint?.center ?? seed.center,
+                    center: referenceCenter,
                     width: max(constraint?.width ?? seed.width, span / 200, 1e-6),
                     fixedCenter: constraint?.fixedCenter ?? false,
-                    fixedWidth: constraint?.fixedWidth ?? false)
+                    fixedWidth: constraint?.fixedWidth ?? false,
+                    tiedToShift: tiedToShift,
+                    referenceCenter: referenceCenter)
             },
             c0: baseline == .none ? 0 : yMin,
             c1: baseline == .linear
@@ -458,7 +484,9 @@ final class PeakFitStore: ObservableObject {
             x0: data.first?.x ?? 0,
             yMin: yMin,
             yMax: yMax,
-            xSpan: max(span, 1e-9)
+            xSpan: max(span, 1e-9),
+            relativeShift: relativeShiftModel,
+            globalShift: 0
         )
     }
 
@@ -471,7 +499,8 @@ final class PeakFitStore: ObservableObject {
         for point in data {
             var components: [Double] = []
             components.reserveCapacity(model.peaks.count)
-            var fitted = baselineAt(x: point.x, model: model)
+            let baseline = baselineAt(x: point.x, model: model)
+            var fitted = baseline
             for peak in model.peaks {
                 let value = peakValue(x: point.x, peak: peak, shape: model.shape)
                 components.append(value)
@@ -483,8 +512,8 @@ final class PeakFitStore: ObservableObject {
             maxAbsResidual = max(maxAbsResidual, abs(residual))
             rows.append(
                 FitRow(
-                    x: point.x, observed: point.y, fitted: fitted, residual: residual,
-                    components: components))
+                    x: point.x, observed: point.y, baseline: baseline, fitted: fitted,
+                    residual: residual, components: components))
         }
         let yMean = ySum / Double(max(data.count, 1))
         var total = 0.0
@@ -524,10 +553,10 @@ struct ContentView: View {
     @StateObject private var store = PeakFitStore()
 
     var body: some View {
-        HStack(spacing: 0) {
+        HSplitView {
             sidebar
-            Divider().opacity(0.45)
-            VStack(spacing: 10) {
+                .frame(minWidth: 280, idealWidth: 350, maxWidth: 560)
+            VStack(spacing: 16) {
                 header
                 plotPanel(
                     title: "Spectrum", subtitle: "Measured signal, total fit, and peak components"
@@ -543,35 +572,89 @@ struct ContentView: View {
                 }
                 .frame(height: 190)
             }
-            .padding(18)
-            Divider().opacity(0.45)
+            .padding(22)
+            .padding(.top, 10)
+            .background(appBackground)
+            .frame(minWidth: 520, idealWidth: 680, maxWidth: .infinity)
             results
+                .frame(minWidth: 280, idealWidth: 360, maxWidth: 560)
         }
         .background(appBackgroundColor())
+        .tint(accentBlueBright)
+        .foregroundStyle(primaryText)
+        .preferredColorScheme(.light)
         .onAppear {
             store.loadDebugImportIfRequested()
         }
     }
 
     private var header: some View {
-        HStack {
-            VStack(alignment: .leading) {
-                Text("Spectrum Fit")
-                    .font(.system(size: 24, weight: .semibold, design: .rounded))
-                Text(store.status)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+                brandMark
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Spectrum Fit")
+                        .font(.system(size: 26, weight: .bold, design: .rounded))
+                        .foregroundStyle(primaryText)
+                    Text(store.status)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(statusColor)
+                        .lineLimit(2)
+                }
+                Spacer()
             }
-            Spacer()
-            Button("Import") { store.importFiles() }
-            Button("Example Data") { store.loadExample() }
-            Button("Fit All") { store.fitAll() }
-                .buttonStyle(.borderedProminent)
-            Button("Export CSV") { store.exportCSV() }
+            HStack(spacing: 10) {
+                Spacer()
+                Button("Import") { store.importFiles() }
+                    .buttonStyle(DashboardButtonStyle())
+                Button("Example Data") { store.loadExample() }
+                    .buttonStyle(DashboardButtonStyle())
+                Button("Fit All") { store.fitAll() }
+                    .buttonStyle(DashboardButtonStyle(isPrimary: true))
+                Button("Export CSV") { store.exportCSV() }
+                    .buttonStyle(DashboardButtonStyle())
+            }
         }
-        .controlSize(.large)
-        .padding(.bottom, 6)
+        .padding(.bottom, 2)
+    }
+
+    private var brandMark: some View {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(
+                LinearGradient(
+                    colors: [accentBlue.opacity(0.85), Color.white],
+                    startPoint: .topLeading, endPoint: .bottomTrailing)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(borderColor, lineWidth: 1)
+            )
+            .overlay {
+                Path { path in
+                    path.move(to: CGPoint(x: 7, y: 19))
+                    path.addCurve(
+                        to: CGPoint(x: 25, y: 11),
+                        control1: CGPoint(x: 12, y: 22), control2: CGPoint(x: 20, y: 8))
+                }
+                .stroke(accentBlueBright, lineWidth: 2.2)
+                .frame(width: 32, height: 32)
+            }
+            .frame(width: 32, height: 32)
+    }
+
+    private var statusColor: Color {
+        let status = store.status.lowercased()
+        if status.contains("failed") || status.contains("invalid") || status.contains("load at least")
+            || status.contains("run a fit") || status.contains("no two-column")
+        {
+            return accentRed
+        }
+        if status.contains("complete") || status.contains("loaded") || status.contains("imported")
+            || status.contains("applied")
+        {
+            return accentGreen
+        }
+        return secondaryText
     }
 
     private func plotPanel<Content: View>(
@@ -579,23 +662,25 @@ struct ContentView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.headline)
+                Text(title)
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(primaryText)
                 Text(subtitle)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(secondaryText)
                 Spacer()
             }
             content()
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         }
-        .panelSurface(padding: 12)
+        .panelSurface(padding: 18)
     }
 
     private var sidebar: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 18) {
                 GroupBox("Data") {
-                    VStack(alignment: .leading) {
+                    VStack(alignment: .leading, spacing: 12) {
                         Picker(
                             "Active dataset",
                             selection: Binding(
@@ -613,32 +698,33 @@ struct ContentView: View {
                                     Optional(dataset.id))
                             }
                         }
-                        TextEditor(text: $store.rawText)
-                            .font(.system(.body, design: .monospaced))
-                            .frame(height: 150)
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
-                            .onChange(of: store.rawText) { _, _ in
-                                store.syncDatasets()
-                                store.clearFits()
-                            }
+                        .font(.system(size: 12, weight: .semibold))
+                        datasetSummary
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 GroupBox("Fit Range") {
-                    VStack(alignment: .leading) {
-                        TextField("Min x", text: $store.rangeMin)
-                        TextField("Max x", text: $store.rangeMax)
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(spacing: 10) {
+                            LabeledControl("Min x") {
+                                TextField("Min x", text: $store.rangeMin)
+                            }
+                            LabeledControl("Max x") {
+                                TextField("Max x", text: $store.rangeMax)
+                            }
+                        }
                         HStack {
                             Button("Apply") { store.applyRange() }
-                                .buttonStyle(.borderedProminent)
+                                .buttonStyle(DashboardButtonStyle(isPrimary: true))
                             Button("Use Full Range") { store.useFullRange() }
+                                .buttonStyle(DashboardButtonStyle())
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 GroupBox("Model") {
-                    VStack(alignment: .leading, spacing: 9) {
+                    VStack(alignment: .leading, spacing: 12) {
                         modelMenuRow("Peak shape") {
                             Picker("", selection: $store.shape) {
                                 ForEach(PeakShape.allCases) { Text($0.rawValue).tag($0) }
@@ -651,29 +737,41 @@ struct ContentView: View {
                         }
                         HStack(alignment: .center, spacing: 14) {
                             Stepper("Peaks: \(store.peakCount)", value: $store.peakCount, in: 1...maxPeakCount)
-                                .frame(width: 142, alignment: .leading)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(secondaryText)
+                                .frame(width: 148, alignment: .leading)
                             Toggle("Group fit", isOn: $store.groupFit)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(secondaryText)
                                 .fixedSize()
                         }
                         .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                        Toggle("Relative shift model", isOn: $store.relativeShiftModel)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(secondaryText)
+                            .onChange(of: store.relativeShiftModel) { _, _ in store.clearFits() }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 GroupBox("Peak Constraints") {
-                    VStack(alignment: .leading) {
+                    VStack(alignment: .leading, spacing: 12) {
                         Button("Seed from Data") { store.seedConstraints() }
+                            .buttonStyle(DashboardButtonStyle())
                         Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 6) {
                             GridRow {
-                                Text("#").foregroundStyle(.secondary)
-                                Text("Center").foregroundStyle(.secondary)
-                                Text("Fix").foregroundStyle(.secondary)
-                                Text("Width").foregroundStyle(.secondary)
-                                Text("Fix").foregroundStyle(.secondary)
+                                tableHeader("#")
+                                tableHeader("Center")
+                                tableHeader("Fix")
+                                tableHeader("Tie Δ")
+                                tableHeader("Width")
+                                tableHeader("Fix")
                             }
                             ForEach(store.constraints.indices, id: \.self) { index in
                                 GridRow {
                                     Text("P\(index + 1)")
+                                        .font(.system(size: 12, weight: .bold))
+                                        .foregroundStyle(accentBlueBright)
                                     TextField(
                                         "Center", value: $store.constraints[index].center,
                                         format: .number
@@ -681,6 +779,9 @@ struct ContentView: View {
                                     .frame(width: 74)
                                     Toggle("", isOn: $store.constraints[index].fixedCenter)
                                         .labelsHidden()
+                                    Toggle("", isOn: $store.constraints[index].tiedToShift)
+                                        .labelsHidden()
+                                        .disabled(!store.relativeShiftModel)
                                     TextField(
                                         "Width", value: $store.constraints[index].width,
                                         format: .number
@@ -696,12 +797,54 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(14)
+            .padding(18)
         }
         .background(sidebarBackgroundColor())
         .groupBoxStyle(PanelGroupBoxStyle())
-        .textFieldStyle(.roundedBorder)
-        .frame(width: 342)
+        .textFieldStyle(DashboardTextFieldStyle())
+    }
+
+    private var datasetSummary: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let dataset = store.activeDataset {
+                summaryRow("Active", dataset.name)
+                summaryRow("Points", "\(dataset.data.count)")
+                if let first = dataset.data.first, let last = dataset.data.last {
+                    summaryRow(
+                        "Range", "\(format(first.x, digits: 4)) - \(format(last.x, digits: 4))")
+                }
+                summaryRow(
+                    "Loaded", "\(store.datasets.count) dataset\(store.datasets.count == 1 ? "" : "s")")
+            } else {
+                EmptyStateText(
+                    title: "No data loaded",
+                    detail: "Import a CSV or load example data to start fitting.")
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(panelBackgroundRaised.opacity(0.72))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(borderColor, lineWidth: 1)
+        )
+    }
+
+    private func summaryRow(_ name: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(name)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(secondaryText)
+                .frame(width: 58, alignment: .leading)
+            Text(value)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(primaryText)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
     }
 
     private func modelMenuRow<Menu: View>(_ title: String, @ViewBuilder menu: () -> Menu)
@@ -710,6 +853,8 @@ struct ContentView: View {
         HStack(alignment: .center, spacing: 12) {
             Text(title)
                 .frame(width: 86, alignment: .leading)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(secondaryText)
             menu()
                 .labelsHidden()
                 .pickerStyle(.menu)
@@ -720,9 +865,11 @@ struct ContentView: View {
 
     private var results: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("Fit Statistics").font(.headline)
+                    Text("Fit Statistics")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(primaryText)
                     if let fit = store.activeFit {
                         Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
                             stat("Points", "\(fit.stats.points)")
@@ -730,24 +877,35 @@ struct ContentView: View {
                             stat("RMSE", format(fit.stats.rmse, digits: 6))
                             stat("Reduced chi2", format(fit.stats.reducedChi2, digits: 6))
                             stat("Group fit", fit.model.groupFit ? "Enabled" : "Off")
+                            stat("Baseline", baselineSummary(fit.model))
+                            if modelUsesRelativeShift(fit.model) {
+                                stat("Global shift", format(fit.model.globalShift, digits: 6))
+                            }
                         }
                     } else {
-                        Text("No fit yet").foregroundStyle(.secondary)
+                        Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 7) {
+                            stat("Status", "Ready")
+                            stat("Dataset", store.activeDataset?.name ?? "-")
+                            stat("Loaded datasets", "\(store.datasets.count)")
+                            stat("Peaks selected", "\(store.peakCount)")
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .panelSurface()
+                .panelSurface(padding: 18)
 
-                if let fit = store.activeFit {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Best-Fit Peaks").font(.headline)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("Best-Fit Peaks")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(primaryText)
+                    if let fit = store.activeFit {
                         Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 6) {
                             GridRow {
-                                Text("#").bold()
-                                Text("Center").bold()
-                                Text("Width").bold()
-                                Text("Amp.").bold()
-                                Text("Frac. Area").bold()
+                                tableHeader("#")
+                                tableHeader("Center")
+                                tableHeader("Width")
+                                tableHeader("Amp.")
+                                tableHeader("Frac. Area")
                             }
                             ForEach(Array(fit.model.peaks.enumerated()), id: \.offset) {
                                 index, peak in
@@ -758,76 +916,171 @@ struct ContentView: View {
                                     Text(format(peak.amplitude, digits: 4))
                                     Text(format(fractionalArea(peak: peak, fit: fit), digits: 6))
                                 }
+                                .font(.system(size: 12, weight: .semibold))
                             }
                         }
+                    } else {
+                        EmptyStateText(
+                            title: "No fit yet",
+                            detail: "Best-fit peak values will appear after a successful fit.")
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .panelSurface()
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .panelSurface(padding: 18)
 
                 AreaRatioComparison(datasets: store.datasets)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .panelSurface()
+                    .panelSurface(padding: 18)
             }
-            .padding(14)
+            .padding(18)
         }
         .background(sidebarBackgroundColor())
-        .frame(width: 350)
     }
 
     private func stat(_ name: String, _ value: String) -> some View {
         GridRow {
-            Text(name).foregroundStyle(.secondary)
+            Text(name)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(secondaryText)
             Text(value)
+                .font(.system(size: 12, weight: .bold))
+                .foregroundStyle(primaryText)
         }
+    }
+
+    private func tableHeader(_ value: String) -> some View {
+        Text(value)
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(secondaryText)
     }
 }
 
 struct PanelGroupBoxStyle: GroupBoxStyle {
     func makeBody(configuration: Configuration) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 14) {
             configuration.label
-                .font(.headline)
-                .foregroundStyle(.primary)
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(primaryText)
             configuration.content
         }
-        .panelSurface()
+        .panelSurface(padding: 18)
     }
 }
 
 struct PanelSurface: ViewModifier {
-    var padding: Double = 12
+    var padding: Double = 18
 
     func body(content: Content) -> some View {
         content
             .padding(padding)
             .background(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(panelColor())
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .stroke(Color(nsColor: .separatorColor).opacity(0.35), lineWidth: 1)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .stroke(borderColor, lineWidth: 1)
             )
+            .shadow(color: Color.black.opacity(0.025), radius: 14, x: 0, y: 8)
     }
 }
 
 extension View {
-    func panelSurface(padding: Double = 12) -> some View {
+    func panelSurface(padding: Double = 18) -> some View {
         modifier(PanelSurface(padding: padding))
     }
 }
 
+struct DashboardButtonStyle: ButtonStyle {
+    var isPrimary = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .bold))
+            .foregroundStyle(primaryText)
+            .padding(.horizontal, 14)
+            .frame(minHeight: 34)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        isPrimary
+                            ? (configuration.isPressed ? accentBlue.opacity(0.68) : accentBlue)
+                            : (configuration.isPressed ? panelBackgroundRaised : appChrome)
+                    )
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(isPrimary ? accentBlueBright.opacity(0.16) : borderColor, lineWidth: 1)
+            )
+            .scaleEffect(configuration.isPressed ? 0.985 : 1)
+    }
+}
+
+struct DashboardTextFieldStyle: TextFieldStyle {
+    func _body(configuration: TextField<Self._Label>) -> some View {
+        configuration
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(primaryText)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 34)
+            .background(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(Color.white)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .stroke(borderColor, lineWidth: 1)
+            )
+    }
+}
+
+struct LabeledControl<Content: View>: View {
+    let title: String
+    @ViewBuilder var content: Content
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(secondaryText)
+            content
+        }
+    }
+}
+
+struct EmptyStateText: View {
+    let title: String
+    let detail: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(primaryText)
+            Text(detail)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(secondaryText)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 4)
+    }
+}
+
 func appBackgroundColor() -> Color {
-    Color(nsColor: .windowBackgroundColor)
+    appBackground
 }
 
 func sidebarBackgroundColor() -> Color {
-    Color(nsColor: .controlBackgroundColor)
+    appChrome
 }
 
 func panelColor() -> Color {
-    Color(nsColor: .textBackgroundColor)
+    panelBackground
 }
 
 struct SpectrumPlot: View {
@@ -845,6 +1098,7 @@ struct SpectrumPlot: View {
             let plottedFitRows = fitRows.filter { $0.x >= xMin && $0.x <= xMax }
             var yValues = plottedData.map(\.y)
             yValues.append(contentsOf: plottedFitRows.map(\.fitted))
+            yValues.append(contentsOf: plottedFitRows.map(\.baseline))
             for componentIndex in componentIndices(rows: plottedFitRows) {
                 yValues.append(
                     contentsOf: plottedFitRows.compactMap { $0.components[safe: componentIndex] })
@@ -860,6 +1114,10 @@ struct SpectrumPlot: View {
                 context: &context, bounds: bounds, points: plottedData.map { ($0.x, $0.y) },
                 color: dataCurveColor(), width: 1.15)
             if !plottedFitRows.isEmpty {
+                drawLine(
+                    context: &context, bounds: bounds,
+                    points: plottedFitRows.map { ($0.x, $0.baseline) },
+                    color: baselineCurveColor(), width: 1.8)
                 for componentIndex in componentIndices(rows: plottedFitRows) {
                     let points = plottedFitRows.compactMap { row -> (Double, Double)? in
                         guard let value = row.components[safe: componentIndex] else { return nil }
@@ -867,7 +1125,7 @@ struct SpectrumPlot: View {
                     }
                     drawLine(
                         context: &context, bounds: bounds, points: points,
-                        color: peakColor(componentIndex).opacity(0.62), width: 1.25)
+                        color: peakColor(componentIndex).opacity(0.76), width: 1.25)
                 }
                 drawLine(
                     context: &context, bounds: bounds,
@@ -878,8 +1136,12 @@ struct SpectrumPlot: View {
                     peakCount: componentIndices(rows: plottedFitRows).count)
             }
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(plotBackground)
         .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(borderColor, lineWidth: 1)
+        )
     }
 }
 
@@ -900,10 +1162,14 @@ struct ResidualPlot: View {
             drawAxes(context: &context, bounds: bounds, xLabel: "x", yLabel: "Residual")
             drawLine(
                 context: &context, bounds: bounds, points: rows.map { ($0.x, $0.residual) },
-                color: .red, width: 1.3)
+                color: accentRed, width: 1.3)
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(plotBackground)
         .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(borderColor, lineWidth: 1)
+        )
     }
 }
 
@@ -917,18 +1183,26 @@ struct ReportPreview: View {
                     reportCSV(fit: fit, datasetName: "Active dataset").split(separator: "\n")
                         .prefix(26).joined(separator: "\n")
                 )
-                .font(.system(.caption, design: .monospaced))
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .foregroundStyle(primaryText)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(8)
+                .padding(12)
             } else {
-                Text("Fit results and fitted data will appear here.")
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(8)
+                EmptyStateText(
+                    title: "No fit results yet",
+                    detail:
+                        "Run Fit All to populate statistics, best-fit peak values, and fitted rows."
+                )
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
             }
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(Color.white)
         .clipShape(RoundedRectangle(cornerRadius: 8))
+        .overlay(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .stroke(borderColor, lineWidth: 1)
+        )
     }
 }
 
@@ -945,16 +1219,22 @@ struct AreaRatioComparison: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Area Ratio Comparison").font(.headline)
+            Text("Area Ratio Comparison")
+                .font(.system(size: 17, weight: .bold))
+                .foregroundStyle(primaryText)
             if fittedDatasets.isEmpty {
-                Text("No fitted datasets").foregroundStyle(.secondary)
+                EmptyStateText(
+                    title: "No fitted datasets",
+                    detail: "Area ratios appear after at least one dataset has been fitted.")
             } else {
                 ScrollView(.horizontal) {
-                    Grid(alignment: .trailing, horizontalSpacing: 6, verticalSpacing: 6) {
+                    Grid(alignment: .trailing, horizontalSpacing: 10, verticalSpacing: 6) {
                         GridRow {
-                            Text("Dataset").bold().frame(width: 92, alignment: .leading)
+                            tableHeader("Dataset")
+                                .frame(width: 92, alignment: .leading)
                             ForEach(0..<peakColumns, id: \.self) { index in
-                                Text("P\(index + 1)").bold().frame(width: 40, alignment: .trailing)
+                                tableHeader("P\(index + 1)")
+                                    .frame(width: 56, alignment: .trailing)
                             }
                         }
                         ForEach(fittedDatasets) { dataset in
@@ -963,26 +1243,36 @@ struct AreaRatioComparison: View {
                                     Text(dataset.name)
                                         .lineLimit(1)
                                         .truncationMode(.middle)
+                                        .foregroundStyle(primaryText)
                                         .frame(width: 92, alignment: .leading)
                                     ForEach(0..<peakColumns, id: \.self) { index in
                                         if let peak = fit.model.peaks[safe: index] {
                                             Text(
                                                 format(
-                                                    fractionalArea(peak: peak, fit: fit), digits: 5)
+                                                    fractionalArea(peak: peak, fit: fit), digits: 6)
                                             )
-                                            .frame(width: 40, alignment: .trailing)
+                                            .frame(width: 56, alignment: .trailing)
+                                            .foregroundStyle(primaryText)
                                         } else {
-                                            Text("-").frame(width: 40, alignment: .trailing)
+                                            Text("-")
+                                                .foregroundStyle(secondaryText)
+                                                .frame(width: 56, alignment: .trailing)
                                         }
                                     }
                                 }
+                                .font(.system(size: 12, weight: .semibold))
                             }
                         }
                     }
-                    .font(.system(.caption, design: .monospaced))
                 }
             }
         }
+    }
+
+    private func tableHeader(_ value: String) -> some View {
+        Text(value)
+            .font(.system(size: 11, weight: .bold))
+            .foregroundStyle(secondaryText)
     }
 }
 
@@ -1036,8 +1326,8 @@ func drawAxes(context: inout GraphicsContext, bounds: PlotBounds, xLabel: String
             axisText(formatAxisTick(value)), at: CGPoint(x: bounds.left - 8, y: y),
             anchor: .trailing)
     }
-    context.stroke(gridPath, with: .color(.gray.opacity(0.22)), lineWidth: 1)
-    context.stroke(axisPath, with: .color(.secondary), lineWidth: 1)
+    context.stroke(gridPath, with: .color(borderColor.opacity(0.78)), lineWidth: 1)
+    context.stroke(axisPath, with: .color(Color(red: 0.785, green: 0.805, blue: 0.835)), lineWidth: 1)
     context.draw(
         axisText(xLabel),
         at: CGPoint(x: (bounds.left + bounds.right) / 2, y: Double(bounds.size.height) - 8),
@@ -1047,8 +1337,8 @@ func drawAxes(context: inout GraphicsContext, bounds: PlotBounds, xLabel: String
 
 func drawLegend(context: inout GraphicsContext, bounds: PlotBounds, peakCount: Int) {
     let entries: [(String, Color)] =
-        [("Data", dataCurveColor()), ("Fit", fitCurveColor())]
-        + (0..<peakCount).map { ("P\($0 + 1)", peakColor($0).opacity(0.62)) }
+        [("Data", dataCurveColor()), ("Fit", fitCurveColor()), ("Baseline", baselineCurveColor())]
+        + (0..<peakCount).map { ("P\($0 + 1)", peakColor($0).opacity(0.76)) }
     let rowHeight = 16.0
     let width = 86.0
     let height = Double(entries.count) * rowHeight + 10
@@ -1056,8 +1346,8 @@ func drawLegend(context: inout GraphicsContext, bounds: PlotBounds, peakCount: I
     let y = bounds.top + 8
     let background = Path(
         roundedRect: CGRect(x: x, y: y, width: width, height: height), cornerRadius: 6)
-    context.fill(background, with: .color(Color(nsColor: .textBackgroundColor).opacity(0.86)))
-    context.stroke(background, with: .color(.gray.opacity(0.28)), lineWidth: 1)
+    context.fill(background, with: .color(Color.white.opacity(0.94)))
+    context.stroke(background, with: .color(borderColor), lineWidth: 1)
 
     for (index, entry) in entries.enumerated() {
         let rowY = y + 8 + Double(index) * rowHeight
@@ -1075,16 +1365,23 @@ func componentIndices(rows: [FitRow]) -> [Int] {
 }
 
 func peakColor(_ index: Int) -> Color {
-    let colors: [Color] = [.orange, .purple, .blue, .pink, .green, .indigo]
+    let colors: [Color] = [
+        accentAmber, Color(red: 0.555, green: 0.605, blue: 0.925), accentBlueBright,
+        accentRed, accentGreen, Color(red: 0.335, green: 0.685, blue: 0.790),
+    ]
     return colors[index % colors.count]
 }
 
 func dataCurveColor() -> Color {
-    Color(nsColor: .secondaryLabelColor)
+    Color(red: 0.065, green: 0.070, blue: 0.085)
 }
 
 func fitCurveColor() -> Color {
-    Color(nsColor: .systemRed).opacity(0.62)
+    accentBlueBright
+}
+
+func baselineCurveColor() -> Color {
+    Color(red: 0.260, green: 0.610, blue: 0.435)
 }
 
 func tickValues(min: Double, max: Double, count: Int) -> [Double] {
@@ -1093,7 +1390,7 @@ func tickValues(min: Double, max: Double, count: Int) -> [Double] {
 }
 
 func axisText(_ value: String) -> Text {
-    Text(value).font(.system(size: 10)).foregroundStyle(.secondary)
+    Text(value).font(.system(size: 10, weight: .medium)).foregroundStyle(secondaryText)
 }
 
 func formatAxisTick(_ value: Double) -> String {
@@ -1147,11 +1444,17 @@ func flatten(model: FitModel) -> (vector: [Double], meta: [FlatMeta]) {
         vector.append(model.c1)
         meta.append(FlatMeta(type: "baseline", dataset: 0, peak: -1, key: "c1", xSpan: model.xSpan))
     }
+    if modelUsesRelativeShift(model) {
+        vector.append(model.globalShift)
+        meta.append(
+            FlatMeta(type: "relativeShift", dataset: 0, peak: -1, key: "shift", xSpan: model.xSpan)
+        )
+    }
     for (index, peak) in model.peaks.enumerated() {
         vector.append(peak.amplitude)
         meta.append(
             FlatMeta(type: "peak", dataset: 0, peak: index, key: "amplitude", xSpan: model.xSpan))
-        if !peak.fixedCenter {
+        if !peak.fixedCenter && !peak.tiedToShift {
             vector.append(peak.center)
             meta.append(
                 FlatMeta(type: "peak", dataset: 0, peak: index, key: "center", xSpan: model.xSpan))
@@ -1171,6 +1474,7 @@ func apply(vector: [Double], meta: [FlatMeta], to model: FitModel) -> FitModel {
         let value = vector[index]
         if item.type == "baseline", item.key == "c0" { next.c0 = value }
         if item.type == "baseline", item.key == "c1" { next.c1 = value }
+        if item.type == "relativeShift", item.key == "shift" { next.globalShift = value }
         if item.type == "peak", item.key == "amplitude" {
             next.peaks[item.peak].amplitude = max(value, 0)
         }
@@ -1179,6 +1483,7 @@ func apply(vector: [Double], meta: [FlatMeta], to model: FitModel) -> FitModel {
             next.peaks[item.peak].width = max(value, next.xSpan / 10000)
         }
     }
+    applyRelativeShift(to: &next)
     next.peaks.sort { $0.center < $1.center }
     return next
 }
@@ -1186,7 +1491,14 @@ func apply(vector: [Double], meta: [FlatMeta], to model: FitModel) -> FitModel {
 func flattenGroup(models: [FitModel]) -> (vector: [Double], meta: [FlatMeta]) {
     var vector: [Double] = []
     var meta: [FlatMeta] = []
-    for (index, peak) in models[0].peaks.enumerated() where !peak.fixedCenter {
+    if modelUsesRelativeShift(models[0]) {
+        vector.append(models[0].globalShift)
+        meta.append(
+            FlatMeta(
+                type: "relativeShift", dataset: -1, peak: -1, key: "shift",
+                xSpan: models[0].xSpan))
+    }
+    for (index, peak) in models[0].peaks.enumerated() where !peak.fixedCenter && !peak.tiedToShift {
         vector.append(peak.center)
         meta.append(
             FlatMeta(
@@ -1197,7 +1509,7 @@ func flattenGroup(models: [FitModel]) -> (vector: [Double], meta: [FlatMeta]) {
         let flattened = flatten(model: model)
         for itemIndex in flattened.vector.indices {
             let item = flattened.meta[itemIndex]
-            if item.key == "center" { continue }
+            if item.key == "center" || item.type == "relativeShift" { continue }
             vector.append(flattened.vector[itemIndex])
             meta.append(
                 FlatMeta(
@@ -1215,6 +1527,10 @@ func applyGroup(vector: [Double], meta: [FlatMeta], to models: [FitModel]) -> [F
         let value = vector[index]
         if item.type == "sharedCenter" {
             centers[item.peak] = value
+        } else if item.type == "relativeShift" {
+            for index in next.indices {
+                next[index].globalShift = value
+            }
         } else if item.type == "baseline", item.key == "c0" {
             next[item.dataset].c0 = value
         } else if item.type == "baseline", item.key == "c1" {
@@ -1227,15 +1543,18 @@ func applyGroup(vector: [Double], meta: [FlatMeta], to models: [FitModel]) -> [F
     }
     for index in next.indices {
         for peakIndex in next[index].peaks.indices {
-            next[index].peaks[peakIndex].center = centers[peakIndex]
+            if !next[index].peaks[peakIndex].tiedToShift {
+                next[index].peaks[peakIndex].center = centers[peakIndex]
+            }
         }
+        applyRelativeShift(to: &next[index])
         next[index].groupFit = true
     }
     return next
 }
 
 func step(for item: FlatMeta, model: FitModel) -> Double {
-    if item.key == "center" { return model.xSpan / 18 }
+    if item.key == "center" || item.key == "shift" { return model.xSpan / 18 }
     if item.key == "width" { return model.xSpan / 20 }
     if item.key == "c1" { return max((model.yMax - model.yMin) / model.xSpan / 3, 0.01) }
     return max((model.yMax - model.yMin) / 3, 1)
@@ -1265,6 +1584,28 @@ func groupSSE(inputs: [[DataPoint]], models: [FitModel]) -> Double {
         sum += sse(data: inputs[index], model: models[index])
     }
     return sum
+}
+
+func modelUsesRelativeShift(_ model: FitModel) -> Bool {
+    model.relativeShift && model.peaks.contains { $0.tiedToShift }
+}
+
+func applyRelativeShift(to model: inout FitModel) {
+    guard modelUsesRelativeShift(model) else { return }
+    for index in model.peaks.indices where model.peaks[index].tiedToShift {
+        model.peaks[index].center = model.peaks[index].referenceCenter + model.globalShift
+    }
+}
+
+func baselineSummary(_ model: FitModel) -> String {
+    switch model.baseline {
+    case .none:
+        return "None"
+    case .constant:
+        return "c0 \(format(model.c0, digits: 5))"
+    case .linear:
+        return "c0 \(format(model.c0, digits: 5)), c1 \(format(model.c1, digits: 5))"
+    }
 }
 
 func estimateInitialPeaks(data: [DataPoint], count: Int) -> [Peak] {
@@ -1419,24 +1760,31 @@ func reportCSV(fit: FitResult, datasetName: String) -> String {
         "# fitting_model.peak_shape: \(fit.model.shape.rawValue)",
         "# fitting_model.baseline: \(fit.model.baseline.rawValue)",
         "# fitting_model.group_fit: \(fit.model.groupFit)",
+        "# fitting_model.relative_shift: \(modelUsesRelativeShift(fit.model))",
+        "# fitting_model.global_shift: \(format(fit.model.globalShift, digits: 10))",
         "# fitting_model.range_min: \(format(fit.range.lowerBound, digits: 10))",
         "# fitting_model.range_max: \(format(fit.range.upperBound, digits: 10))",
         "# statistics.r2: \(format(fit.stats.r2, digits: 10))",
         "# statistics.rmse: \(format(fit.stats.rmse, digits: 10))",
+        "# best_fit_baseline",
+        "# baseline,type,c0,c1,x0,y_at_range_min,y_at_range_max",
+        "# baseline,\(fit.model.baseline.rawValue),\(format(fit.model.c0, digits: 10)),\(format(fit.model.c1, digits: 10)),\(format(fit.model.x0, digits: 10)),\(format(baselineAt(x: fit.range.lowerBound, model: fit.model), digits: 10)),\(format(baselineAt(x: fit.range.upperBound, model: fit.model), digits: 10))",
         "# best_fit_peaks",
-        "# peak,center,width,amplitude,area,fractional_area,fixed_center,fixed_width",
+        "# peak,center,reference_center,width,amplitude,area,fractional_area,fixed_center,fixed_width,tied_to_shift",
     ]
     for (index, peak) in fit.model.peaks.enumerated() {
         rows.append(
-            "# P\(index + 1),\(format(peak.center, digits: 10)),\(format(peak.width, digits: 10)),\(format(peak.amplitude, digits: 10)),\(format(peakArea(peak: peak, shape: fit.model.shape), digits: 10)),\(format(fractionalArea(peak: peak, fit: fit), digits: 10)),\(peak.fixedCenter),\(peak.fixedWidth)"
+            "# P\(index + 1),\(format(peak.center, digits: 10)),\(format(peak.referenceCenter, digits: 10)),\(format(peak.width, digits: 10)),\(format(peak.amplitude, digits: 10)),\(format(peakArea(peak: peak, shape: fit.model.shape), digits: 10)),\(format(fractionalArea(peak: peak, fit: fit), digits: 10)),\(peak.fixedCenter),\(peak.fixedWidth),\(peak.tiedToShift)"
         )
     }
-    var headers = ["x", "y_observed", "y_fit", "residual"]
+    var headers = ["x", "y_observed", "y_baseline", "y_fit", "residual"]
     headers.append(contentsOf: fit.model.peaks.indices.map { "component_P\($0 + 1)" })
     rows.append("")
     rows.append(headers.joined(separator: ","))
     for row in fit.rows {
-        var values = [row.x, row.observed, row.fitted, row.residual].map { format($0, digits: 10) }
+        var values = [row.x, row.observed, row.baseline, row.fitted, row.residual].map {
+            format($0, digits: 10)
+        }
         values.append(contentsOf: row.components.map { format($0, digits: 10) })
         rows.append(values.joined(separator: ","))
     }
